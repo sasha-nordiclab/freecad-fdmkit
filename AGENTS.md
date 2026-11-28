@@ -5,7 +5,7 @@ Developing fdmkit; modelling rules: `skill/SKILL.md`, `rules.md`, `fem.md`. Hist
 Workflow: one working FCStd per project, history in Git; one small change -> focused check -> save the same file -> Git commit. No versioned copies, backup folders or per-revision scripts/reports unless requested.
 
 ## Setup
-- Target: FreeCAD 27.1 weekly build 20261117 (weekly-2026.11.18), macOS arm64; 20261103 still passes the selftest (26.3 unsupported). Probe the API in the running FreeCAD.
+- Target: FreeCAD 27.1 weekly build 20261126 (weekly-2026.11.26), macOS arm64; 20261117 and 20261103 passed the selftest (26.3 unsupported). Probe the API in the running FreeCAD.
 - Test without touching the user's session: a second FreeCAD with `FREECAD_USER_HOME=<tmp>` (Mod links to fdmkit and FreeCADMCP, RPC on another port), `QT_QPA_PLATFORM=offscreen`, then `FREECAD_RPC=http://127.0.0.1:<port> python3 tools/fc.py --selftest`. A new weekly is tried this way from the mounted dmg before it is installed.
 - Layout: `fdmkit/__init__.py` core (helpers, features, checks, assembly, `help()`, `body()`, `run()`); `machining.py` CNC/CAM; `drawing.py` TechDraw dims; `tests.py` selftest (`--reload` reloads all). `Init.py` autoload; `tools/fc.py` client; `fdmkit_mcp/server.py` MCP server.
 - The repo is symlinked as `~/Library/Application Support/FreeCAD/v27-1/Mod/fdmkit`.
