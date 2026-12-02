@@ -9,7 +9,8 @@ It exposes **one MCP tool**, `run(expr)`. The agent sends a short batch of calls
 - **Native PartDesign only.** Bodies, datum planes, sketches, Pad, Pocket, Hole, Revolution, Groove and patterns: the same model you would build by hand, editable in the GUI afterwards. No imported meshes, no `Part::Feature` blobs.
 - **Fully constrained sketches.** Every sketch helper (`rect`, `circ`, `slot`, `poly`, `fil`) adds its own constraints. A call fails and rolls back unless the sketch ends at 0 degrees of freedom.
 - **Sizes live in a spreadsheet.** `P(w=40, d='w/2')` writes to a `params` sheet. Sketches and features refer to the parameters by name, so changing one value updates the whole part.
-- **One call, one transaction.** If any step of a batch fails, the whole batch is undone and the reply names the failing step. `undo()` reverts the last committed batch and names it; right after an ERR (already rolled back) it refuses once. `?expr` reads discard any change they make. Both cover every open document, also one reached through `App.getDocument()`. The active document, if it has a file, is saved at most every 5 minutes, only after a call that changed it.
+- **One call, one transaction.** If any step of a batch fails, the whole batch is undone and the reply names the failing step. `undo()` reverts the last committed batch and names it; right after an ERR (already rolled back) it refuses once. `?expr` reads discard any change they make. Both cover every open document, also one reached through `App.getDocument()`. The active document, if it has a file, is saved at most every 5 minutes, only after a call that changed it; `save()` in a batch writes the file once the batch has committed.
+- **Hands off while the agent works.** While a call runs and for 30 seconds after it, FreeCAD ignores your mouse and keyboard (an orange button in the status bar says so), so a click, a shortcut or a view drag cannot change the selection, the active Body or the document between two steps of one job. Press Esc or click the button to take over; `lock(seconds)` changes the time, `lock(False)` turns it off. Dialogs stay usable.
 - **Checks.** `chk()` reports broken features, sketches not at 0 degrees of freedom and a body that is not one valid solid; `why(name)` explains one failure, and `tree()` prints the feature tree.
 - **FDM rules for the agent.** [`skill/rules.md`](skill/rules.md) covers walls, overhangs, holes, fits, edges and print orientation. [`skill/fem.md`](skill/fem.md) is a method for strength checks with FreeCAD FEM and CalculiX. The MCP server sends a short version of these rules to the agent when it connects.
 - **Print time and grams.** [`tools/orca_slice.py`](tools/orca_slice.py) slices an STL with the OrcaSlicer CLI using your own presets and reads the time and filament weight from the G-code.
@@ -17,8 +18,8 @@ It exposes **one MCP tool**, `run(expr)`. The agent sends a short batch of calls
 ## Requirements
 
 - macOS. The paths in `tools/fc.py` and `tools/orca_slice.py` are macOS paths; on Linux or Windows, change them.
-- FreeCAD 27.1 weekly, build 20261126 (weekly-2026.11.26); builds 20261117 and 20261103 passed the selftest too. Other versions are untested. When FreeCAD changes, the Report view asks you to run the selftest.
-- The [FreeCAD MCP addon](https://github.com/neka-nat/freecad-mcp) (`FreeCADMCP`), for its XML-RPC server on `127.0.0.1:9875`. fdmkit uses only that RPC server, not the addon's own MCP server.
+- FreeCAD 27.1 weekly, build 20261201 (weekly-2026.12.02); builds 20261126 and 20261117 passed the selftest too. Other versions are untested. When FreeCAD changes, the Report view asks you to run the selftest.
+- The [FreeCAD MCP addon](https://github.com/neka-nat/freecad-mcp) (`FreeCADMCP`) 0.1.32 or newer, for its XML-RPC server on `127.0.0.1:9875`. fdmkit uses only that RPC server, not the addon's own MCP server.
 - Python 3.10 or newer on the host for the MCP server. It has no dependencies.
 - Optional: OrcaSlicer 2.5 or newer, for `orca_slice.py`.
 
@@ -105,7 +106,7 @@ python3 tools/fc.py --reload && python3 tools/fc.py --selftest
 | `revolve(sk, angle=360, axis='V_Axis', start='profile', offset=0, reference=None, type='angle', up_to=None)` | Revolution; `type` is `'angle'`, `'up_to_face'`, `'up_to_first'` or `'up_to_last'`; also accepts `side`, `reverse`, `project_axis` |
 | `groove(sk, angle=360, axis='V_Axis', start='profile', offset=0, reference=None, operation='subtract', type='angle', up_to=None)` | Subtractive revolution; `type` is `'angle'`, `'up_to_face'`, `'up_to_first'` or `'through'`; also accepts `side`, `reverse`, `project_axis` |
 | `linear(features, direction, count, step=None, extent=None, direction2=None, count2=1, suppressed=())` | Native LinearPattern along an origin axis or edge; `direction2`/`count2` make a grid in one feature; `suppressed` takes indices or `(i, j)` grid pairs |
-| `polar(features, occurrences, axis='Z', angle=360, suppressed=())` | Native PolarPattern; suppressed instance indices start at zero |
+| `polar(features, occurrences, axis='Z', angle=360, suppressed=(), reverse=False)` | Native PolarPattern; suppressed instance indices start at zero |
 | `circular(features, rings, radial, tangential, axis='Z', symmetry=1)` | CircularPattern: concentric rings `radial` apart, instances `tangential` apart along each ring |
 | `path_pattern(features, path, count=None, spacing=None, align=False)` | PathPattern along an edge or sketch; the first instance is the original |
 | `point_pattern(features, points)` | PointPattern at the points or circle centres of a sketch (or `'Feature.VertexN'`); the first point marks the original |
@@ -114,6 +115,8 @@ python3 tools/fc.py --reload && python3 tools/fc.py --selftest
 | `dim(sk, 'r1_w', val)` | Change one named sketch dimension |
 | `chk(body=None)` / `why(name)` / `tree()` | Checks of one Body (default the active one), one failure explained, feature tree |
 | `undo()` | Undo the last committed batch and name it; refuses once right after an ERR |
+| `save(*doc_names, frozen=False)` | Save the active or the named open documents; inside a batch only after it committed, never in a `?` call or with frozen objects |
+| `lock(seconds)` / `lock(0)` / `lock(False)` | Keep the user's mouse and keyboard out of FreeCAD during a call and that long after it (default 30 s) / only during a call / never; `lock()` reports |
 | `errors(keep=False)` | New errors and tracebacks from FreeCAD's Report view since the last call, one line; when FreeCAD reported errors since the previous call, the result ends with ` \| FreeCAD report: N new errors since the last call`. Also logged to `~/Library/Logs/fdmkit/freecad.log`; the MCP server logs every call to `~/Library/Logs/fdmkit/mcp.log` |
 | `selftest()` | Build throwaway parts in hidden documents and check every call; one line with the failures |
 | `focus(body, ...)` / `full()` | Recompute only these Bodies until `full()`, which recomputes everything and solves every Assembly |
@@ -146,7 +149,7 @@ fdmkit runs code in FreeCAD through the addon's XML-RPC server, and the copy it 
 
 ## Known FreeCAD 27.1 issues it works around
 
-- Deleting an object whose expressions use a spreadsheet alias makes the next sheet change segfault (FreeCAD #33685, still on build 20261117): clear the expressions and recompute first. Closing a document whose objects use another open document's aliases triggers the same crash on the next sheet change, so keep dependents open; `reopen()` refuses a document that open documents link to.
+- Deleting an object whose expressions use a spreadsheet alias makes the next sheet change segfault (FreeCAD #33685; the variant below still crashes build 20261201): clear the expressions and recompute first. Closing a document whose objects use another open document's aliases triggers the same crash on the next sheet change, so keep dependents open; `reopen()` refuses a document that open documents link to.
 - `Body.newObject()` of a pattern leaves the Tip behind (#34054), and a Thickness/Defeaturing on an earlier feature drops the later ones (#34055): the kit sets the Tip itself and accepts only Tip faces.
 - A saved cross-document link stores an absolute path (#34357): the kit rewrites it relative after each save.
 - `TechDrawGui.exportPageAsPdf` crashes FreeCAD (#33798); `run()` refuses it, export SVG.

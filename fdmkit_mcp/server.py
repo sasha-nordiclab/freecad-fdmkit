@@ -25,6 +25,10 @@ revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk,d
 mirror([features],plane='XY'|datum) PartDesign::Mirrored | move(feature, after)
 dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) | tree() | selftest() | reload() alone in a call
 undo() reverts the last committed call and names it; right after an ERR it refuses once.
+save(*doc_names) = save the active/named documents once the batch has committed (never in a '?' call).
+The user's mouse and keyboard are locked out of FreeCAD during a call and 30 s after it (Esc unlocks);
+lock(seconds|0|False) changes that. 'RPC ERR no result within 120 s' = the call is still running: never
+repeat it, the next call carries its late result; split heavy work into smaller calls.
 Refs: origin key 'XY'/'Z', object name, or 'Feature.Face3'/'sketch.Edge1' as sel() prints.
 Radial sketch on 'XZ' (normal -Y) turned to azimuth a about Z: AttachmentOffset
 placement(vector(d*sin(a); 0 mm; d*cos(a)); rotation(vector(0; 1; 0); a)), a = 0 on -Y.
@@ -109,7 +113,7 @@ def handle(msg):
     if method == 'initialize':
         result = {'protocolVersion': (msg.get('params') or {}).get('protocolVersion', '2025-06-18'),
                   'capabilities': {'tools': {}},
-                  'serverInfo': {'name': 'fdmkit', 'version': '0.5.1'},
+                  'serverInfo': {'name': 'fdmkit', 'version': '0.6.0'},
                   'instructions': INSTRUCTIONS}
     elif method == 'tools/list':
         result = {'tools': [TOOL]}

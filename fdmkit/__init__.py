@@ -9,20 +9,19 @@ import ast
 import math
 import os
 import re
-import sys
 import time
 
 import FreeCAD as App
 import Part
 import Sketcher
 
-__version__ = '0.5.1'
+__version__ = '0.6.0'
 __all__ = ['new', 'body', 'help', 'P', 'plane', 'midplane', 'sk', 'rect', 'circ', 'slot', 'poly', 'fil',
            'half', 'regions', 'remap', 'pad', 'pocket', 'hole', 'revolve', 'groove', 'linear', 'polar', 'circular',
            'path_pattern', 'point_pattern', 'mirror', 'move', 'defeature', 'thickness',
            'dim', 'chk', 'why', 'tree', 'check', 'lint', 'case', 'sel', 'mass', 'reopen',
            'link_array', 'rigid_group', 'snapshot', 'snapshot_restore',
-           'undo', 'errors', 'selftest', 'focus', 'full', 'freeze', 'thaw',
+           'undo', 'save', 'lock', 'errors', 'selftest', 'focus', 'full', 'freeze', 'thaw',
            'freeze_all', 'thaw_all', 'i10g_video',
            'cnc', 'cnc_show', 'cnc_restore', 'cam_job', 'cam_slot', 'cam_sim', 'cam_del',
            'dim_add', 'dim_layout', 'dim_check']
@@ -97,6 +96,9 @@ def _obj(x):
         return x
     d = _doc()
     o = d.getObject(x) or next(iter(d.getObjectsByLabel(x)), None)
+    if o is None:       # s = sk(...); poly(s, ...): helpers return their result line, 'name: OK ...'
+        m = re.match(r'([A-Za-z_]\w*)(?:\.\w+)?: ', x)
+        o = d.getObject(m[1]) if m else None
     if o is None:
         raise FdmkitError(f'{x}: not found in {d.Name}')
     return o
@@ -363,7 +365,7 @@ After a sketch edit lint() reports 'lost ?InternalFaceN' (the feature keeps a st
 shape); remap(feature,(x,y),...) re-picks the regions, remap(feature) = whole sketch.""",
     'patterns': """linear(features,'X'|'Feature.EdgeN',count,step=|extent=,direction2=,count2=1,suppressed=[i|(i,j)])
 one feature for a row or a grid (2x2 mount holes); step2/extent2 default to step/extent
-polar(features,occurrences,axis='Z',angle=360,suppressed=()) indices are zero-based
+polar(features,occurrences,axis='Z',angle=360,suppressed=(),reverse=False) indices are zero-based
 circular(features,rings,radial,tangential,axis='Z',symmetry=1) concentric circles |
 path_pattern(features,path,count=None,spacing=None,align=False) first instance = original |
 point_pattern(features,points) at a sketch's points/circle centres or 'Feature.VertexN'; first = original.
@@ -1478,8 +1480,9 @@ def _pattern_done(f, fs):
     return f'{f.Name}: OK ' + _shape(sh, v)
 
 
-def polar(features, occurrences, axis='Z', angle=360, suppressed=(), name=None):
-    """PartDesign PolarPattern; suppressed uses zero-based instance indices."""
+def polar(features, occurrences, axis='Z', angle=360, suppressed=(), name=None, reverse=False):
+    """PartDesign PolarPattern; suppressed uses zero-based instance indices; reverse turns the
+    other way (a second pattern mirrored to an existing one)."""
     if axis not in ('X', 'Y', 'Z'):
         raise FdmkitError('polar: axis must be X, Y or Z')
     if not isinstance(occurrences, int) or occurrences < 2:
@@ -1489,6 +1492,7 @@ def polar(features, occurrences, axis='Z', angle=360, suppressed=(), name=None):
     f, fs = _pattern('PartDesign::PolarPattern', 'polar', features, name, suppressed)
     f.Axis = (_origin(_owner(f), axis), [''])
     f.Occurrences = occurrences
+    f.Reversed = reverse
     _setq(f, 'Angle', angle)
     return _pattern_done(f, fs)
 
@@ -2216,13 +2220,7 @@ def rigid_group(*parts, name=None):
     if name:
         _free(name)
     j = UtilsAssembly.getJointGroup(asm).newObject('App::FeaturePython', name or 'RigidGroupJoint')
-    # 27.1: RigidGroupJoint.__init__ sets ObjectsToRigidGroup before adding RigidPlacements, so its
-    # onChanged raises AttributeError into the report; hold onChanged off until the init is done
-    proxy = JointObject.RigidGroupJoint.__new__(JointObject.RigidGroupJoint)
-    proxy._busy = True
-    proxy.__init__(j, objs)
-    proxy._busy = False
-    proxy.updateStoredPositions(j, True)
+    JointObject.RigidGroupJoint(j, objs)
     if App.GuiUp and j.ViewObject:
         JointObject.ViewProviderRigidGroupJoint(j.ViewObject)
     _rc(j.Document)
@@ -2272,7 +2270,7 @@ def snapshot_restore(name, solve=True):
 
 
 # ---------------------------------------------------------------- speed
-_focus = globals().get('_focus') or {}   # doc Name (a Uid survives Save As and file copies) -> list of Body names whose recompute is enough
+_focus = globals().get('_focus', {})   # doc Name (a Uid survives Save As and file copies) -> list of Body names whose recompute is enough
 
 
 def _focus_objs(d):
@@ -2361,6 +2359,8 @@ def full():
     """Leave focus, recompute everything and solve every Assembly once."""
     d = _doc()
     _focus.pop(d.Name, None)
+    for n in [n for n in _focus if n not in App.listDocuments()]:
+        del _focus[n]
     d.recompute()
     fixed, lost = _fix_joint_refs(d)
     if fixed:
@@ -2376,7 +2376,9 @@ def full():
         out.append(f'{fixed} detached joint refs -> Face1')
     if lost:
         out.append('lost joint refs ' + ', '.join(lost))
-    return 'full: ' + ('; '.join(out) or 'no assembly') + (f'; invalid {bad}' if bad else '' if lost else '; OK')
+    r = 'full: ' + ('; '.join(out) or 'no assembly') + (f'; invalid {bad}' if bad else '' if lost else '; OK')
+    # focus is per document: a source left focused keeps stale Bodies that every check passes
+    return r + (f'; focus still on in {", ".join(_focus)}: activate it and run full() there' if _focus else '')
 
 
 def _toggle_freeze(names, want):
@@ -2410,7 +2412,7 @@ _NO_FREEZE = ('App::Link', 'App::Part', 'App::DocumentObjectGroup',
 
 # The Freeze bit is no property: FreeCAD shows it only in getStatusString(), which prints the
 # error text instead for an object in Error, and no transaction records it.
-_kit_frozen = globals().get('_kit_frozen') or {}    # doc name -> names of the objects the kit froze
+_kit_frozen = globals().get('_kit_frozen', {})    # doc name -> names of the objects the kit froze
 _freeze_log = []    # (objects, want) toggles of the running call, undone when it is rolled back
 
 
@@ -2544,8 +2546,8 @@ def _report_scan():
     for entry in entries:
         cut = next((i for i, x in enumerate(entry) if x.strip() == '--- code ---'), None)
         e = entry[:cut] if cut else entry      # the RPC server echoes the failing code after its error
-        if not _ERR_ENTRY.search(' '.join(e)):
-            continue
+        if not _ERR_ENTRY.search(' '.join(e)) or 'GUI_DISPATCH_STUCK' in ' '.join(e):
+            continue        # the addon's note on a call that outran its timeout: the caller got it as RPC ERR
         last = next((x.strip() for x in reversed(e) if x.strip()), '')
         head = e[0].strip()
         new.append(head if last == head else f'{head} … {last}')
@@ -2577,11 +2579,199 @@ def errors(keep=False):
     return f'errors: {len(got)} | ' + ' | '.join(f'{k[:220]}' + (f' ×{n}' if n > 1 else '') for k, n in count.items())
 
 
+# ---------------------------------------------------------------- save
+_batch = {'mode': None}     # 'write' | 'read' while run() executes a batch
+_save_after = []            # names of the documents save() asked for in the running batch
+
+
+def save(*names, frozen=False):
+    """Save the active document or the named open ones. Inside a batch the files are written
+    after the batch committed, so a step that fails later leaves them untouched. A document
+    with frozen objects is refused (the Freeze bit goes into the file) unless frozen=True."""
+    if _batch['mode'] == 'read':
+        raise FdmkitError("save: not in a '?' call (its changes are discarded)")
+    docs = [App.getDocument(n) if n in App.listDocuments() else None for n in names] if names else [_doc()]
+    miss = [n for n, x in zip(names, docs) if x is None]
+    if miss:
+        raise FdmkitError(f'save: no open document {", ".join(miss)}')
+    for x in docs:
+        if not x.FileName:
+            raise FdmkitError(f'save: {x.Name} has no file; App.getDocument({x.Name!r}).saveAs(path) first')
+        if not frozen and any(_is_frozen(o) for o in x.Objects):
+            raise FdmkitError(f'save: {x.Name} has frozen objects; thaw() + full() first or save(frozen=True)')
+    if _batch['mode'] == 'write':
+        _save_after.extend(x.Name for x in docs)
+    else:
+        for x in docs:
+            x.save()
+    return 'save: ' + ', '.join(x.Name for x in docs)
+
+
+# ---------------------------------------------------------------- input lock
+# While a call runs and for LockHold seconds after it the user's mouse and keyboard are kept
+# away from FreeCAD: a click or a shortcut between two calls of one job changes the selection,
+# the active Body or document, enters edit mode or starts a command inside the kit's
+# transaction, and a held mouse button or an open menu stops the RPC queue.
+LOCK_HOLD_S = 30
+_LOCK_TEXT = 'fdmkit: AI at work, input locked (Esc or click here to unlock)'
+
+
+def _lock_hold():
+    """Seconds the lock outlives a call; 0 = only while the call runs; < 0 = lock off."""
+    return App.ParamGet(_PREF).GetInt('LockHold', LOCK_HOLD_S)
+
+
+def _lock_new():
+    """The lock object (a QObject event filter); made on the GUI thread, kept on App."""
+    from PySide import QtCore, QtWidgets
+    E, QApp = QtCore.QEvent, QtWidgets.QApplication
+    user = {getattr(E, n) for n in (
+        'MouseButtonPress', 'MouseButtonRelease', 'MouseButtonDblClick', 'MouseMove', 'Wheel',
+        'KeyPress', 'KeyRelease', 'ContextMenu', 'TabletPress', 'TabletMove', 'TabletRelease',
+        'TouchBegin', 'TouchUpdate', 'TouchEnd', 'NativeGesture', 'DragEnter', 'DragMove', 'Drop',
+        'Close') if hasattr(E, n)}
+
+    class Lock(QtCore.QObject):
+        def __init__(self):
+            super().__init__()
+            self.on, self.depth, self.button, self.menus, self.cursor = False, 0, None, [], False
+            self.timer = QtCore.QTimer(self)
+            self.timer.setSingleShot(True)
+            self.timer.timeout.connect(self.release)
+
+        def eventFilter(self, obj, ev):
+            try:
+                t = ev.type()
+                if t == E.Shortcut:     # goes to its QAction or QShortcut, not to a widget
+                    pass
+                elif t not in user or not ev.spontaneous():
+                    return False        # paints, timers, and the events the kit's own calls send
+                elif not obj.isWidgetType() or obj is self.button:
+                    return False        # the QWindow copy of an input event; its widget copy follows
+                if QApp.activeModalWidget() is not None or QApp.activePopupWidget() is not None:
+                    return False        # a dialog must stay answerable: it blocks the RPC queue
+                if t == E.KeyPress and ev.key() == QtCore.Qt.Key_Escape:
+                    self.release()
+                return True
+            except Exception:
+                return False
+
+        def engage(self):
+            self.depth += 1
+            self.timer.stop()
+            if self.on:
+                return
+            self.on = True
+            app = QApp.instance()
+            app.installEventFilter(self)
+            try:
+                import FreeCADGui as Gui
+                mw = Gui.getMainWindow()
+                self.menus = [a for a in mw.menuBar().actions() if a.isEnabled()]
+                for a in self.menus:        # the macOS menu bar is native: no Qt event to filter
+                    a.setEnabled(False)
+                self.button = QtWidgets.QPushButton(_LOCK_TEXT)
+                self.button.setFlat(True)
+                self.button.setStyleSheet('QPushButton {background: #e8590c; color: white; font-weight: bold;'
+                                          ' border: none; border-radius: 3px; padding: 1px 8px;}')
+                self.button.clicked.connect(self.release)
+                mw.statusBar().addPermanentWidget(self.button)
+                app.setOverrideCursor(QtCore.Qt.BusyCursor)
+                self.cursor = True
+            except Exception:
+                pass
+
+        def arm(self, hold):
+            self.depth = max(0, self.depth - 1)
+            if self.depth or not self.on:
+                return
+            if hold > 0:
+                self.timer.start(int(hold * 1000))
+            else:
+                self.release()
+
+        def release(self):
+            self.timer.stop()
+            if not self.on:
+                return
+            self.on = False
+            app = QApp.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+                if self.cursor:
+                    app.restoreOverrideCursor()
+            self.cursor = False
+            for a in self.menus:
+                try:
+                    a.setEnabled(True)
+                except RuntimeError:        # a workbench switch rebuilt the menu bar
+                    pass
+            self.menus = []
+            b, self.button = self.button, None
+            try:
+                if b is not None:
+                    b.hide()
+                    b.deleteLater()
+            except RuntimeError:
+                pass
+
+    return Lock()
+
+
+def _lock_obj(create=False):
+    if not App.GuiUp:
+        return None
+    lk = getattr(App, '_fdmkit_lock', None)
+    if lk is None and create:
+        from PySide import QtCore
+        app = QtCore.QCoreApplication.instance()
+        if app is None or QtCore.QThread.currentThread() != app.thread():
+            return None
+        lk = App._fdmkit_lock = _lock_new()
+    return lk
+
+
+def _lock_engage():
+    try:
+        if _lock_hold() >= 0:
+            lk = _lock_obj(True)
+            if lk is not None:
+                lk.engage()
+    except Exception:       # the lock is a convenience: it never fails a call
+        pass
+
+
+def _lock_arm():
+    try:
+        lk = _lock_obj()
+        if lk is not None:
+            lk.arm(_lock_hold())
+    except Exception:
+        pass
+
+
+def lock(hold=None):
+    """lock() reports; lock(20) keeps the user's mouse and keyboard out of FreeCAD while a call
+    runs and for 20 s after it (default 30; the user unlocks with Esc or the status bar button);
+    lock(0) = only while a call runs; lock(False) = never."""
+    p = App.ParamGet(_PREF)
+    if hold is not None:
+        if hold is not False and (isinstance(hold, bool) or not isinstance(hold, (int, float)) or hold < 0):
+            raise FdmkitError('lock: seconds >= 0, or False')
+        p.SetInt('LockHold', -1 if hold is False else int(hold))
+        lk = _lock_obj()
+        if hold is False and lk is not None:
+            lk.depth = 0
+            lk.release()
+    h = _lock_hold()
+    return 'lock: ' + ('off' if h < 0 else f'during a call + {h} s after it' if h else 'only during a call')
+
+
 # ---------------------------------------------------------------- entry
 AUTOSAVE_S = 300
-_saved = globals().get('_saved') or {}         # doc name -> time of its last save (any save, see _XLinkObserver)
-_dirty = globals().get('_dirty') or set()      # names of documents changed by a call since their last save
-_rolled_back = globals().get('_rolled_back') or {}   # doc name -> True after a call that was rolled back (see undo())
+_saved = globals().get('_saved', {})         # doc name -> time of its last save (any save, see _XLinkObserver)
+_dirty = globals().get('_dirty', set())      # names of documents changed by a call since their last save
+_rolled_back = globals().get('_rolled_back', {})   # doc name -> True after a call that was rolled back (see undo())
 
 
 def _autosave(d):
@@ -2623,20 +2813,19 @@ def run(expr):
     Any failure rolls the whole batch back and names the failing step.
     '?expr' is read-only: its document changes are discarded, no recompute, no autosave."""
     expr = expr.strip()
-    if getattr(App, '_fdmkit_dispatch_timer', None) is None:
-        try:
-            _dispatch_watchdog()
-        except Exception:
-            pass
-    if expr.replace(' ', '') in ('errors()', 'errors(keep=True)'):
-        return _run(expr)
-    # the Report view gets messages from Qt's event loop, so an error of the previous call often
-    # arrives only now: count everything new since the last call
-    n = len(_report_scan())
-    r = _run(expr)
-    n += len(_report_scan())
-    return r + (f' | FreeCAD report: {n} new error{"s" * (n > 1)} since the last call, errors() lists them'
-                if n else '')
+    _lock_engage()
+    try:
+        if expr.replace(' ', '') in ('errors()', 'errors(keep=True)'):
+            return _run(expr)
+        # the Report view gets messages from Qt's event loop, so an error of the previous call often
+        # arrives only now: count everything new since the last call
+        n = len(_report_scan())
+        r = _run(expr)
+        n += len(_report_scan())
+        return r + (f' | FreeCAD report: {n} new error{"s" * (n > 1)} since the last call, errors() lists them'
+                    if n else '')
+    finally:
+        _lock_arm()
 
 
 def _run(expr):
@@ -2651,9 +2840,11 @@ def _run(expr):
     # FreeCAD records edits per document: book a transaction in every open one, so that a
     # rollback (and '?') also covers documents reached by App.getDocument()/setActiveDocument
     docs = list(App.listDocuments().values())
+    del _save_after[:]
     if expr.startswith('?'):
         for x in docs:      # a read must not change the model: whatever it wrote is aborted below
             x.openTransaction('?read')
+        _batch['mode'] = 'read'
         try:
             ns = _ns()
             mod = ast.parse(expr[1:].strip())
@@ -2664,6 +2855,7 @@ def _run(expr):
         except Exception as e:
             return _line(f'ERR read: {type(e).__name__}: {e}')
         finally:
+            _batch['mode'] = None
             for x in docs:
                 if _alive(x):
                     x.abortTransaction()
@@ -2680,6 +2872,7 @@ def _run(expr):
     def changed():
         return [x for x in docs if _alive(x) and (x.HasPendingTransaction or list(x.UndoNames) != undo0[x.Name])]
     out, step = [], 0
+    _batch['mode'] = 'write'
     try:
         ns = _ns()
         for step, node in enumerate(ast.parse(expr).body, 1):
@@ -2705,6 +2898,11 @@ def _run(expr):
         _dirty.update(x.Name for x in ch)
         for x in ch:
             _rolled_back.pop(x.Name, None)
+        for n in dict.fromkeys(_save_after):    # save() of this batch: only now, the batch is committed
+            try:
+                App.getDocument(n).save()
+            except Exception as e:
+                out.append(f'WARN save {n} failed: {e}')
         if d and _alive(d):
             _rolled_back.pop(d.Name, None)
             try:
@@ -2737,6 +2935,9 @@ def _run(expr):
         else:   # reopen()/new()/closeDocument inside the batch: a closed or new document is not rolled back
             tail = ' (a document was opened or closed during the call: earlier steps may NOT be rolled back)'
         return _line(f'ERR step {step}: {msg}' + tail)
+    finally:
+        _batch['mode'] = None
+        del _save_after[:]
 
 
 def _undo_added(d, before):
@@ -2751,49 +2952,14 @@ def _line(s):
     return ' '.join(x.strip() for x in s.splitlines() if x.strip())
 
 
-def _dispatch_tick():
-    try:
-        m = sys.modules.get('rpc_server.gui_dispatch')
-        if m is not None and not hasattr(m, 'start_heartbeat'):
-            m.process_gui_tasks(False)
-    except Exception:
-        pass
-
-
-def _dispatch_watchdog():
-    """FreeCADMCP <= 0.1.25: its 500 ms dispatch heartbeat stops for good once a tick fires
-    inside a running task (any recompute spins the event loop); a call that then arrives while
-    a mouse button is held, a popup or a dialog is open waits the whole RPC timeout instead of
-    being retried. A timer of our own keeps the queue polled. Dropped once the addon has
-    start_heartbeat."""
-    if not App.GuiUp:
-        return
-    m = sys.modules.get('rpc_server.gui_dispatch')
-    if m is None:
-        return                      # addon not loaded yet: asked again by the next run()
-    if hasattr(m, 'start_heartbeat'):
-        App._fdmkit_dispatch_timer = False      # fixed addon
-        return
-    from PySide import QtCore
-    app = QtCore.QCoreApplication.instance()
-    if app is None or QtCore.QThread.currentThread() != app.thread():
-        return                      # a QTimer must live on the GUI thread
-    t = QtCore.QTimer()
-    t.setInterval(500)
-    t.timeout.connect(_dispatch_tick)
-    t.start()
-    App._fdmkit_dispatch_timer = t
-
-
 def _boot():
-    timer = getattr(App, '_fdmkit_dispatch_timer', None)
-    if timer:
-        timer.stop()
-    App._fdmkit_dispatch_timer = None
-    try:
-        _dispatch_watchdog()
-    except Exception:
-        pass
+    lk = getattr(App, '_fdmkit_lock', None)
+    if lk is not None:      # reload(): the old module's event filter must not outlive it
+        try:
+            lk.release()
+        except Exception:
+            pass
+    App._fdmkit_lock = None
     old = getattr(App, '_fdmkit_xlink_observer', None)
     if old:
         App.removeDocumentObserver(old)

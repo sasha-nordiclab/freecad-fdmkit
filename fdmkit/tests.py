@@ -80,10 +80,21 @@ def selftest():
         ck('undo_refuses', "undo()", lambda r: 'rolled back' in r and d.getObject('pad') is not None)
         ck('read_discards', "?App.ActiveDocument.getObject('outline').Label = 'renamed'",
            lambda r: d.getObject('outline').Label == 'outline')
+        ck('result_as_ref', "s = sk('viaref', 'top'); circ(s, 3, 5, 5)",      # helpers return their result line
+           lambda r: r.endswith('viaref.c1: DoF 0'))
         ck('why', "why('outline')", lambda r: r.startswith('outline: DoF 0'))
         ck('tree', "tree()", lambda r: 'outline:Sketch DoF0' in r and '*' in r)
         ck('focus', f"focus('{_body(d).Name}'); P(height=6)", lambda r: r.startswith('focus: ') and 'height=6' in r)
         ck('full', "full()", lambda r: r == 'full: no assembly; OK')
+        fd = App.newDocument('fdmkit_focus2', 'fdmkit_focus2', True, True)
+        _init(fd)
+        App.setActiveDocument(fd.Name)
+        ck('focus_other_doc', "focus('Body')", lambda r: r == 'focus: Body')
+        App.setActiveDocument(d.Name)
+        ck('full_names_focus', "full()", lambda r: 'focus still on in fdmkit_focus2' in r)
+        App.closeDocument(fd.Name)
+        App.setActiveDocument(d.Name)
+        ck('full_forgets_closed', "full()", lambda r: r == 'full: no assembly; OK')
         ck('freeze', "freeze('pad')", lambda r: r == 'freeze: 1 objects'
            and 'Freezed' in d.getObject('pad').getStatusString())
         ck('thaw', "thaw('pad')", lambda r: r == 'thaw: 1 objects'
@@ -155,6 +166,10 @@ def selftest():
             ck('polar_suppressed', "polar('pocket',4,suppressed=(2,))",
                lambda r: 'polar: OK' in r
                and list(d3.getObject('polar').SuppressedIndices) == [2])
+            ck('polar_reverse', "polar('pocket',2,angle=45,reverse=True,name='polar_rev')",
+               lambda r: 'polar_rev: OK' in r and d3.getObject('polar_rev').Reversed
+               and any(hasattr(e.Curve, 'Radius') and abs(e.Curve.Center.y + 7.0711) < 1e-3
+                       for e in d3.getObject('polar_rev').Shape.Edges))
             ck('linear_grid', "sk('grid_sk','pattern_top'); circ('grid_sk',3,-15,-15); pocket('grid_sk',name='grid_hole'); "
                "linear('grid_hole','X',2,step=30,direction2='Y',count2=2,suppressed=[(1,1)])",
                lambda r: 'linear: OK' in r and list(d3.getObject('linear').SuppressedIndices) == [3]
@@ -432,11 +447,8 @@ def selftest():
         desc, ins = _server_texts()
         n = len(ins.encode())   # Claude Code cuts server instructions at 4096; bytes are the safe measure
         res.append(('instructions_len', n <= 4096, f'INSTRUCTIONS {n} bytes, max 4096'))
-        import sys
-        gd = sys.modules.get('rpc_server.gui_dispatch')
-        timer = getattr(App, '_fdmkit_dispatch_timer', None)
-        res.append(('dispatch_watchdog', not App.GuiUp or gd is None or hasattr(gd, 'start_heartbeat')
-                    or bool(timer and timer.isActive()), f'timer {timer!r}'))
+        res.append(_save_check())
+        res += _lock_check()
         res.append(('description_len', len(desc) <= 6000, f'DESCRIPTION {len(desc)} chars, max 6000'))
         App.setActiveDocument(d.Name)
     except Exception as e:
@@ -455,6 +467,128 @@ def selftest():
                         pass
     bad = [f'{label}: {r}' for label, good, r in res if not good]
     return f'selftest {len(res) - len(bad)}/{len(res)}' + (' | ' + ' | '.join(bad) if bad else ' OK')
+
+
+def _save_check():
+    """save() inside a batch writes the file only once the batch is committed."""
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix='fdmkit_save_')
+    prev = App.ActiveDocument.Name if App.ActiveDocument else ''
+    a = App.newDocument('fdmkit_save', 'fdmkit_save', True, True)
+    try:
+        _init(a)
+        App.setActiveDocument(a.Name)
+        r0 = run('save()')                                  # no file yet
+        a.saveAs(os.path.join(tmp, 'save.FCStd'))
+        t0 = os.path.getmtime(a.FileName)
+        time.sleep(0.05)
+        r1 = run('P(w=3); save(); nosuch()')                # rolled back: nothing written
+        t1 = os.path.getmtime(a.FileName)
+        r2 = run('P(w=4); save()')
+        t2 = os.path.getmtime(a.FileName)
+        r3 = run('?save()')
+        r4 = run("freeze('Body'); save()")
+        run("thaw('Body')")
+        good = (r0.startswith('ERR') and 'no file' in r0 and r1.startswith('ERR step 3') and t1 == t0
+                and r2.endswith('save: fdmkit_save') and t2 > t0 and a.Name not in _dirty
+                and r3.startswith('ERR') and r4.startswith('ERR') and 'frozen' in r4)
+        return ('save', good, ' | '.join((r0, r1, r2, r3, r4)))
+    except Exception as e:
+        return ('save', False, f'ERR {type(e).__name__}: {e}')
+    finally:
+        App.closeDocument(a.Name)
+        if prev in App.listDocuments():
+            App.setActiveDocument(prev)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _lock_check():
+    """The input lock: user events are swallowed while it is on, the kit's own events, the
+    unlock button and Esc are not; the hold preference is restored."""
+    if not App.GuiUp:
+        return []
+    import FreeCADGui as Gui
+    from PySide import QtCore, QtGui
+
+    import fdmkit
+    p = App.ParamGet(fdmkit._PREF)
+    old = p.GetInt('LockHold', fdmkit.LOCK_HOLD_S)
+    out = []
+    try:
+        class Spont(QtGui.QKeyEvent):       # a synthetic event that claims to come from the window system
+            def spontaneous(self):
+                return True
+        w = Gui.getMainWindow()
+        menus = [a for a in w.menuBar().actions() if a.isEnabled()]
+        key = lambda k: Spont(QtCore.QEvent.KeyPress, k, QtCore.Qt.NoModifier)
+        r = run('lock(60)')
+        lk = App._fdmkit_lock
+        out.append(('lock_on', r.startswith('lock: during a call + 60 s') and lk.on
+                    and not any(a.isEnabled() for a in menus), r))
+        own = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier)
+        out.append(('lock_filter', lk.eventFilter(w, key(QtCore.Qt.Key_A)) is True
+                    and lk.eventFilter(w, own) is False
+                    and lk.eventFilter(lk.button, key(QtCore.Qt.Key_A)) is False
+                    and lk.eventFilter(w, QtCore.QEvent(QtCore.QEvent.Shortcut)) is True, 'filter'))
+        out.append(_lock_events(lk, w))
+        esc = lk.eventFilter(w, key(QtCore.Qt.Key_Escape))
+        out.append(('lock_esc', esc is True and not lk.on and all(a.isEnabled() for a in menus)
+                    and lk.button is None, f'on {lk.on}'))
+        r = run('lock(0)')
+        out.append(('lock_call_only', 'only during a call' in r and not lk.on, r))
+        r = run('lock(False)')
+        run('1')
+        out.append(('lock_off', r == 'lock: off' and not lk.on, r))
+    except Exception as e:
+        out.append(('lock', False, f'ERR {type(e).__name__}: {e}'))
+    finally:
+        p.SetInt('LockHold', old)
+        lk = getattr(App, '_fdmkit_lock', None)
+        if lk is not None:
+            lk.depth = 0
+            lk.release()
+    return out
+
+
+def _lock_events(lk, w):
+    """Typing, a shortcut and a click sent the way Qt delivers the user's own (QtTest) reach
+    nothing while the lock is on, and reach their widgets once it is lifted."""
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from PySide6.QtTest import QTest
+    except ImportError:
+        return ('lock_events', True, 'no QtTest')
+    hits = []
+    sc = QtGui.QShortcut(QtGui.QKeySequence('Ctrl+Shift+F9'), w)
+    sc.activated.connect(lambda: hits.append('shortcut'))
+    edit, pb = QtWidgets.QLineEdit(w), QtWidgets.QPushButton('probe', w)
+    pb.clicked.connect(lambda: hits.append('click'))
+    edit.show()
+    pb.show()
+
+    def fire():
+        del hits[:]
+        edit.clear()
+        QTest.keyClick(w, QtCore.Qt.Key_F9, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        QTest.keyClicks(edit, 'abc')
+        QTest.mouseClick(pb, QtCore.Qt.LeftButton)
+        return list(hits), edit.text()
+    try:
+        was = lk.on
+        locked = fire()
+        lk.on = False               # the filter stays installed: only the events decide
+        lk.parent() or QtWidgets.QApplication.instance().removeEventFilter(lk)
+        free = fire()
+        if was:
+            QtWidgets.QApplication.instance().installEventFilter(lk)
+        lk.on = was
+        return ('lock_events', was and locked == ([], '') and 'click' in free[0] and free[1] == 'abc',     # the shortcut needs the active window
+                f'locked {locked} free {free}')
+    finally:
+        for x in (sc, edit, pb):
+            x.setParent(None)
+            x.deleteLater()
 
 
 def _xlink_check():
