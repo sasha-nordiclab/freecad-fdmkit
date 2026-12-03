@@ -20,6 +20,25 @@ Rarely used calls are documented in `help('topic')` (starts regions patterns dre
 - Reports: params old -> new, objects added/removed, measured numbers, warnings split into new and pre-existing. No narrative; a table only for requested measurements.
 - When the user asks for these rules, state them in the chat as well.
 
+## Design approach: how to think about a part (owner, 2026-12-03)
+The basis of every new part and every redesign; the sections below give the numbers. After the Deltahedra beginner tutorial (bike stem, FreeCAD 1.1), adapted to FDM and fdmkit. Think the steps through in this order before the first call; state 1–5 to the user in a few lines for a new part.
+1. **Function and interfaces.** What it holds, what it mounts on, which faces bear, which loads, the mating shapes ("Before changing anything"). Standard parts for everything purchased ("Standard FreeCAD solutions first").
+2. **Model the way it is made.** Find the base primitive (the stock block, the turned profile, the printed envelope) and get the part by refining it: one pad or revolve of the main shape, then cuts. FDM: fix print orientation and the bed face first ("Orientation first"), the base grows from the bed face. Metal: lathe profile, then mill cuts ("Metal CNC parts").
+3. **Symmetry before the first sketch.** Find the planes; put the main one on an origin plane; model one half (or quarter) and derive the rest natively ("Symmetry first"). Pad half the thickness from the symmetry plane. Faces that must stay separate solids after the mirror are made distinct before it.
+4. **Origin on the functional datum.** The origin sits on the interface that stays put when sizes change (mount axis, clamp bore, bed face, shaft shoulder); the symmetry plane is the other origin plane. Every size that varies is a distance from that datum, and every feature that must follow it is dimensioned from the same datum on the side that moves. Then one driver moves all of them (stem: fork axis on V, every handlebar-side dimension = `size + k`).
+5. **Drivers before geometry.** Name the few sizes a user would change (size of the held object, length variant, wall, screw size) at the top of `params` before the first sketch, derive the rest ("Making a part parametric"). Retro-fitting drivers later shows every dimension measured from the wrong place.
+6. **Build order.** Primary shape → functional cuts (bores, clamps, mount holes; bosses before their holes) → splits and separations → character and lightening cuts → edge finishes → mirror/pattern of the finished half → purchased parts from Fasteners → drive and test. One feature, one purpose.
+7. **References that survive a driver change.**
+   - A cut meant to go through is `depth='through'` (or `side='sym'` through for a centred slot), never "a depth bigger than the part".
+   - A cut that stops short is defined by its two datums, not by a number: `start='offset', offset='rim'` from the top datum and `depth='height - 2 * rim'` (`start='reference'` for a datum plane; `type='up_to_face'` on a datum for revolve/groove). "5 below the top, 5 above the bottom" then stays true at every size. Prefer origin/datum planes to picked faces: a picked face can be lost on recompute.
+   - Sketches on origin planes, placed by `AttachmentOffset` from params; a sketch's own Z is its normal, whatever plane it is on.
+   - Model edges in a sketch only as construction geometry, and only when a param cannot say it.
+   - Blind depths chosen so one standard screw length serves every hole of a kind.
+8. **Sketch discipline.** Draw roughly, then constrain: anchor to the origin, geometric constraints (coincident, symmetric, parallel, perpendicular, tangent), then the minimal named dimensions from the datum; DoF 0, no redundant constraints, closed loops. Helper points and lines are construction (a positioning point left as normal geometry becomes an extra hole). Several closed profiles: regions (`at=`), not one tangled sketch ("Sketch regions").
+9. **Names.** Label every feature by function (`PrimaryShape`, `HandlebarBore`, `SplitGap`, `FrontHoles`, `ChamferEdges`).
+10. **Test as a product range.** `case()` each driver in steps (±5 mm, then the extremes), not just the nominal. A failure shows a dimension measured from the wrong datum or an edge finish that cannot follow; fix the reference, do not tune the number.
+- FDM overrides from the tutorial: fillets only on edges along print Z, chamfers elsewhere ("Edges, by print direction"); lightening as recesses before windows ("Lightening"). When the Chamfer feature fails on a complex edge, cut the chamfer as a pocket of a closed triangle drawn on construction lines of the edges.
+
 ## Standard FreeCAD solutions first
 - Before designing a component or mechanism, check native FreeCAD features, installed workbenches, standard parts and manufacturer CAD. Check purchased hardware (bearings, fasteners, gears, pulleys) before drawing substitutes.
 - Prefer a standard component when its dimensions, interfaces and adjustability fit. Resize through supported parameters, verify dimensions and source, record the choice in the project handoff.

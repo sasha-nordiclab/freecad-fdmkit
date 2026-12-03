@@ -62,7 +62,7 @@ Namespace: fdmkit calls + App + Gui + Part; import other modules inside the call
 INSTRUCTIONS = WORKFLOW_POLICY + """
 
 Rules (full text skill/rules.md,fem.md;read named section first).
-1. Know the part's use (mounting,load paths,loads,mating parts);keep proven functional details unless told.
+1. Design per rules.md "Design approach" (use,process,symmetry,datum origin,drivers);keep proven details.
 2. Standard first: native features,workbenches (rules.md "Standard workbenches for each job"),standard/manufacturer parts;verify sizes;AddonManager only after user agrees;Assembly joints,not Placement expressions.
 3. Symmetry: copy vs mirror by hole/mount coordinates,never bbox;build one side,derive the other natively (Mirrored/App::Link);re-check each revision.
 4. Native PartDesign,sketches DoF 0,sizes in params,features on real datums via params (never absolute Z). Bosses before holes;after adding material holes stay through,nothing passes bed/mount faces. Loft sections/datum planes: rules.md "Sketch supports and minimal datum planes". Local Body origins + Assembly: rules.md "Local part coordinates".

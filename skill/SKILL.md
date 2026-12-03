@@ -8,6 +8,7 @@ description: Model FDM and metal CNC parts in the user's running FreeCAD through
 All modelling goes through MCP `fdmkit.run(expr)`. No raw FreeCAD scripts, no screenshots.
 The user watches the model in the GUI. Reply only with OK, the errors or the numbers.
 
+- Think before the first call, per rules.md "Design approach": function and interfaces → how it is made (base primitive, print orientation) → symmetry → origin on the functional datum → named drivers → build order → references that survive a driver change → `case()` across the size range. For a new part, state the first five to the user in a few lines.
 - One working FCStd per project; use Git for history. Do not create version-named models, backup folders or per-revision scripts/reports unless the user explicitly asks. One small change -> focused check -> save the same file -> Git commit.
 - Batch only the operations belonging to that one logical step: `sk('s','XY'); rect('s','w','d'); pad('s','height')`. It is one transaction, so any ERR rolls back the whole batch.
 - Model each Body about its own functional origin/symmetry planes; native Assembly joints position its Links. Use geometric relationships and construction geometry before minimal named dimensions, never per-vertex coordinate grids or mass Block/Fixed. For migration and assembly-aware checks, follow rules.md "Local part coordinates and assembly placement"; use `check(*assembly_link_names)` for locally authored Bodies.
