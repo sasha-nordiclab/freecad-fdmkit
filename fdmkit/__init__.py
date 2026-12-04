@@ -358,11 +358,14 @@ Offset runs along the feature: pad +normal, pocket into the cut (pocket offset=-
 revolve/groove(...,project_axis=True (axis outside the sketch plane), type='angle'|'up_to_face'|
 'up_to_first'|'up_to_last'(revolve)|'through'(groove), up_to=plane|'Feature.FaceN')
 midplane(name,a,b) datum midway between two planes/faces (bisector if not parallel)""",
-    'regions': """Sketch regions (26.3 internals): pad/pocket(...,at=(x,y)|[(x,y),...]) use only the closed
-regions under those sketch-coord points, so one master sketch drives several features;
-regions(sk) lists InternalFaceN, area, an inner point, holes. Pick by point, never by N.
+    'regions': """Sketch regions (26.3 internals): pad/pocket/revolve/groove(...,at=(x,y)|[(x,y),...]) use
+only the closed regions under those sketch-coord points, so one master sketch drives several
+features; regions(sk) lists InternalFaceN, area, an inner point, holes, the features using it.
+Pick by point, never by N; sel() of a region clicked in 3D prints its at=(x,y).
 After a sketch edit lint() reports 'lost ?InternalFaceN' (the feature keeps a stale
-shape); remap(feature,(x,y),...) re-picks the regions, remap(feature) = whole sketch.""",
+shape); remap(feature,(x,y),...) re-picks the regions, remap(feature) = whole sketch.
+lint() also reports regions no feature uses when the sketch's features all use picked
+regions (a region selected in 3D before Pad pads only that region).""",
     'patterns': """linear(features,'X'|'Feature.EdgeN',count,step=|extent=,direction2=,count2=1,suppressed=[i|(i,j)])
 one feature for a row or a grid (2x2 mount holes); step2/extent2 default to step/extent
 polar(features,occurrences,axis='Z',angle=360,suppressed=(),reverse=False) indices are zero-based
@@ -1106,23 +1109,63 @@ def _region_names(s, at):
     return list(dict.fromkeys(names))
 
 
+def _at(p):
+    return f'({_num(p.x)}, {_num(p.y)})'
+
+
+def _region_users(d):
+    """{sketch Name: [(feature, region indices or None = whole sketch)]} of the features
+    whose Profile is a sketch; lost '?InternalFaceN' references count for nothing."""
+    out = {}
+    for o in d.Objects:
+        pr = getattr(o, 'Profile', None) if 'Profile' in o.PropertiesList else None
+        if not pr or getattr(pr[0], 'TypeId', '') != 'Sketcher::SketchObject':
+            continue
+        subs = [x for x in (pr[1] or []) if x]
+        idx = {int(m[1]) - 1 for x in subs if (m := re.fullmatch(r'InternalFace(\d+)', x))}
+        out.setdefault(pr[0].Name, []).append((o, idx if subs else None))
+    return out
+
+
+def _forgotten_regions(s, users):
+    """Inner points of the regions of s that no feature uses, when every user picks regions
+    (a region selected in 3D before Pad makes the Pad use only that region). A region that
+    fills a hole of a used region is that hole, as in a whole-sketch pad."""
+    if not users or any(idx is None for _, idx in users) or not getattr(s, 'MakeInternals', False):
+        return []
+    faces = s.InternalShape.Faces
+    used = {i for _, idx in users for i in idx if i < len(faces)}
+    out = []
+    for i, f in enumerate(faces):
+        if i in used:
+            continue
+        p, a = _inner_point(f), Part.Face(f.OuterWire).Area
+        if not any(abs(Part.Face(w).Area - a) < 1e-6 and Part.Face(w).isInside(p, 1e-6, True)
+                   for j in used for w in faces[j].Wires if not w.isSame(faces[j].OuterWire)):
+            out.append(p)
+    return out
+
+
 def regions(sketch):
-    """Closed regions of a sketch: name, area, an inner point (x, y) for at=, hole count."""
+    """Closed regions of a sketch: name, area, an inner point (x, y) for at=, hole count and
+    the features that use it (a whole-sketch feature uses every region)."""
     s = _sk(sketch)
     faces = _faces_of(s)
     if not faces:
         raise FdmkitError(f'{s.Name}: no closed regions')
+    users = _region_users(s.Document).get(s.Name, [])
     out = []
     for i, f in enumerate(faces):
-        p = _inner_point(f)
         holes = f' holes {len(f.Wires) - 1}' if len(f.Wires) > 1 else ''
-        out.append(f'InternalFace{i + 1} A {f.Area:.1f} at ({_num(p.x)}, {_num(p.y)}){holes}')
+        by = [o.Name for o, idx in users if idx is None or i in idx]
+        out.append(f'InternalFace{i + 1} A {f.Area:.1f} at {_at(_inner_point(f))}{holes}'
+                   + (f' <- {",".join(by)}' if by else ''))
     return f'{s.Name}: {len(faces)} regions: ' + ' | '.join(out)
 
 
 def remap(feature, *at):
-    """Point a Pad/Pocket at the regions under points at (sketch coords) after a sketch
-    edit lost them; no points = the whole sketch."""
+    """Point a profile feature (Pad, Pocket, Revolution, Groove) at the regions under points
+    at (sketch coords) after a sketch edit lost them; no points = the whole sketch."""
     f = _obj(feature)
     if 'Profile' not in f.PropertiesList or not f.Profile:
         raise FdmkitError(f'{f.Name}: no sketch profile')
@@ -1396,10 +1439,10 @@ def _set_type(f, type, up_to):
 
 
 def _rotation(sketch, kind, angle, axis, name, side, reverse,
-              start, offset, reference, project_axis, type, up_to, operation=None):
+              start, offset, reference, project_axis, type, up_to, operation=None, at=None):
     if axis not in ('V_Axis', 'H_Axis', 'X', 'Y', 'Z'):
         raise FdmkitError('axis: expected V_Axis, H_Axis, X, Y or Z')
-    f, s = _feature(kind, name, sketch)
+    f, s = _feature(kind, name, sketch, at)
     f.ReferenceAxis = (s, [axis]) if axis in ('V_Axis', 'H_Axis') else (_origin(_owner(f), axis), [''])
     _setq(f, 'Angle', angle)
     f.SideType = _pick(_SIDES, side, 'side')
@@ -1416,20 +1459,22 @@ def _rotation(sketch, kind, angle, axis, name, side, reverse,
 
 def revolve(sketch, angle=360, axis='V_Axis', name=None, side='one',
             reverse=False, start='profile', offset=0, reference=None,
-            project_axis=False, type='angle', up_to=None):
+            project_axis=False, type='angle', up_to=None, at=None):
     """axis: sketch 'V_Axis'/'H_Axis' or body origin 'X'/'Y'/'Z'.
-    type: 'angle', 'up_to_face' (up_to = plane or Feature.FaceN), 'up_to_first', 'up_to_last'."""
+    type: 'angle', 'up_to_face' (up_to = plane or Feature.FaceN), 'up_to_first', 'up_to_last'.
+    at: (x, y) or a list picks only the sketch regions under those points, as in pad()."""
     return _rotation(sketch, 'PartDesign::Revolution', angle, axis, name, side,
-                     reverse, start, offset, reference, project_axis, type, up_to)
+                     reverse, start, offset, reference, project_axis, type, up_to, at=at)
 
 
 def groove(sketch, angle=360, axis='V_Axis', name=None, side='one',
            reverse=False, start='profile', offset=0, reference=None,
-           project_axis=False, operation='subtract', type='angle', up_to=None):
+           project_axis=False, operation='subtract', type='angle', up_to=None, at=None):
     """Subtractive rotational feature, optionally using 26.3 Common mode.
-    type: 'angle', 'up_to_face' (up_to = plane or Feature.FaceN), 'up_to_first', 'through'."""
+    type: 'angle', 'up_to_face' (up_to = plane or Feature.FaceN), 'up_to_first', 'through'.
+    at: (x, y) or a list picks only the sketch regions under those points, as in pad()."""
     return _rotation(sketch, 'PartDesign::Groove', angle, axis, name, side,
-                     reverse, start, offset, reference, project_axis, type, up_to, operation)
+                     reverse, start, offset, reference, project_axis, type, up_to, operation, at)
 
 
 def _solid_tail(b):
@@ -1920,7 +1965,8 @@ def _lost_refs(o):
 def lint():
     """Traps found in real models: a Hole sketch tangent to a cylinder (OCC drops holes
     at random), a countersink apex on the hole floor, deactivated sketches placed by
-    plain numbers, expressions reaching into another Body, unused params aliases."""
+    plain numbers, expressions reaching into another Body, unused params aliases, lost
+    sketch regions, sketch regions no feature uses beside features with picked regions."""
     d = _doc()
     out = []
     for h in d.Objects:
@@ -1938,6 +1984,12 @@ def lint():
             # 26.3 keeps the old shape of a feature whose sketch region or face vanished
             fix = f'remap("{o.Name}", (x, y))' if prop == 'Profile' else 'set it again'
             out.append(f'{o.Name}.{prop}: lost {",".join(lost)}, {fix}')
+    for name, users in _region_users(d).items():
+        pts = _forgotten_regions(d.getObject(name), users)
+        if pts:
+            who = ','.join(o.Name for o, _ in users)
+            out.append(f'{name}: region {", ".join(map(_at, pts))} in no feature, {who} use picked regions '
+                       f'only: add it with at=, or remap(feature) = whole sketch')
     for o in d.Objects:
         if o.TypeId == 'Sketcher::SketchObject' and getattr(o, 'MapMode', '') == 'Deactivated' \
                 and 'Placement' not in dict(o.ExpressionEngine) and o.Placement.Base.Length > 1e-9:
@@ -2044,9 +2096,20 @@ def _axis(sh):
     return None
 
 
+def _region_at(own, leaf):
+    """' at=(x, y)' for a sketch region picked in the 3D view (sketch.InternalFaceN)."""
+    m = re.fullmatch(r'InternalFace(\d+)', leaf)
+    if not m or getattr(own, 'TypeId', '') != 'Sketcher::SketchObject':
+        return ''
+    faces = own.InternalShape.Faces
+    i = int(m[1]) - 1
+    return f' at={_at(_inner_point(faces[i]))}' if i < len(faces) else ''
+
+
 def sel():
     """What is selected in the GUI and, for two items, the distance between them, the angle
-    between their axes/normals and, for parallel holes or circles, the distance of the axes."""
+    between their axes/normals and, for parallel holes or circles, the distance of the axes.
+    A sketch region shows its at=(x, y) point for pad/pocket/revolve/groove(at=)."""
     import FreeCADGui as Gui
     items, shapes = [], []
     for s in Gui.Selection.getSelectionEx('', 0):
@@ -2058,7 +2121,7 @@ def sel():
             leaf = sub.split('.')[-1] or sub
             own = s.Object.getSubObject(sub, retType=1) if '.' in sub else s.Object
             # the leaf object (pad, sketch), not the container: 'Body.Face6' would name the Tip's Face6
-            items.append(f'{(own or s.Object).Name}.{leaf} {_describe(sh)}')
+            items.append(f'{(own or s.Object).Name}.{leaf} {_describe(sh)}' + _region_at(own, leaf))
     if not items:
         return 'sel: nothing selected'
     if len(shapes) == 2:

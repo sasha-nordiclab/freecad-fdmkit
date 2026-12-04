@@ -216,6 +216,23 @@ def selftest():
             ck('remap', "remap('lid',(0,8))",
                lambda r: 'lid: OK' in r and d6.getObject('lid').Profile[1] == ['InternalFace1']
                and abs(d6.getObject('lid').Shape.BoundBox.ZMax - 14) < 1e-6)
+            ck('revolve_at', "sk('rv','XZ'); rect('rv',3,30,1.5,0); rect('rv',4,4,15,0); "
+               "revolve('rv',name='rv_rev',at=(1.5,0))",       # the r 13..17 ring region stays out
+               lambda r: 'rv_rev: OK' in r and d6.getObject('rv_rev').Shape.isInside(V(0, 0, -10), 1e-6, True)
+               and not d6.getObject('rv_rev').Shape.isInside(V(0, 15, -1), 1e-6, True))
+            ck('lint_unused_region', "lint()", lambda r: 'rv: region (15, 0) in no feature' in r)
+            ck('regions_users', "regions('rv')", lambda r: '2 regions' in r and r.count('<- rv_rev') == 1)
+            import FreeCADGui as Gui
+            Gui.Selection.clearSelection()
+            ring = next(i for i, f in enumerate(d6.getObject('rv').InternalShape.Faces, 1)
+                        if f.isInside(V(15, 0, 0), 1e-6, True))
+            Gui.Selection.addSelection(d6.Name, _body(d6).Name, f'rv.InternalFace{ring}')
+            ck('sel_region', "?sel()", lambda r: r.startswith(f'rv.InternalFace{ring} ') and r.endswith(' at=(15, 0)'))
+            Gui.Selection.clearSelection()
+            ck('groove_at', "groove('rv',name='rv_gr',at=(15,0))",
+               lambda r: 'rv_gr: OK' in r and not d6.getObject('rv_gr').Shape.isInside(V(15, 0, 1), 1e-6, True)
+               and d6.getObject('rv_gr').Shape.isInside(V(0, 0, -10), 1e-6, True))
+            ck('lint_regions_used', "lint()", lambda r: 'rv: region' not in r)
         except Exception as e:
             res.append(setup_failed(e))
         finally:

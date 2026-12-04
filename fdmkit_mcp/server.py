@@ -34,7 +34,7 @@ Radial sketch on 'XZ' (normal -Y) turned to azimuth a about Z: AttachmentOffset
 placement(vector(d*sin(a); 0 mm; d*cos(a)); rotation(vector(0; 1; 0); a)), a = 0 on -Y.
 help('topic') = full reference of the rarer calls (call it before first use):
  starts: start=/offset=/reference=, operation='common', up_to, project_axis, midplane
- regions: pad/pocket(at=), regions, remap (one master sketch, several features)
+ regions: pad/pocket/revolve/groove(at=), regions, remap (one master sketch, several features)
  patterns: linear polar circular path_pattern point_pattern (rows, grids, rings)
  dressup: defeature thickness (remove Tip faces, shell)
  hole: threads, cosmetic/modelled, drill_point
@@ -49,7 +49,7 @@ those Bodies + params until full(); full() = one recompute + Assembly solve (rep
 freeze('Name',...) / thaw(...) = Std_ToggleFreeze heavy objects (Assembly, gears, STEP).
 CHECK: check() = whole document: one valid solid per Body, no errors, DoF 0, no Body
 intersections, every Fasteners object on a hole axis; local-origin parts: check(*assembly_link_names) |
-lint() = traps: lost sketch regions/refs, hole sketch tangent to a cylinder, countersink apex on the
+lint() = traps: lost or unused sketch regions, lost refs, hole sketch tangent to a cylinder, countersink apex on the
 hole floor, sketches placed by plain numbers, cross-Body expression refs, unused params |
 case('alias'|'sheet.alias', value) = set (a bare number keeps the cell's unit), check(), restore
 (stress test) | errors() = new errors/tracebacks in FreeCAD's Report view (addons, recomputes, GUI);
