@@ -87,7 +87,7 @@ python3 tools/fc.py --reload && python3 tools/fc.py --selftest
 |---|---|
 | `new(name)` | New document with a Body and a `params` sheet |
 | `body(name)` | New Body in the open document, made the active Body of its 3D views (without a 3D view helpers use the last Body); an existing name is an ERR |
-| `help(topic=None)` | Reference text of rarely used calls: `help()` lists the topics (starts regions patterns dressup hole assembly anim drawing cnc cam), `help('cam')` gives one; works as `?help('cam')` |
+| `help(topic=None)` | Reference text of rarely used calls: `help()` lists the topics (starts regions patterns dressup variants hole assembly anim drawing cnc cam), `help('cam')` gives one; works as `?help('cam')` |
 | `P(name=val, ...)` / `P()` | Set parameters / list them |
 | `plane(name, base='XY', offset=0)` | Datum plane on an origin plane (`'XY'`, `'Box.XY'`) or on another datum |
 | `midplane(name, a, b)` | Datum plane midway between two planes or faces (bisector if they are not parallel) |
@@ -111,7 +111,10 @@ python3 tools/fc.py --reload && python3 tools/fc.py --selftest
 | `path_pattern(features, path, count=None, spacing=None, align=False)` | PathPattern along an edge or sketch; the first instance is the original |
 | `point_pattern(features, points)` | PointPattern at the points or circle centres of a sketch (or `'Feature.VertexN'`); the first point marks the original |
 | `defeature(faces)` / `thickness(faces, value, mode='skin', join='arc', inward=True)` | Remove faces and heal the solid / shell with the faces open (`mode='recto_verso'` = half on each side) |
-| `mirror(features, plane='XY')` / `move(feature, after)` | Native mirror and feature tree reordering |
+| `chamfer(edges, size, size2=None, angle=None, body=None)` / `fillet(edges, r, body=None)` | Native Chamfer / Fillet on edges of the Body Tip: `'all'`, `'\|Z'` (straight edges along an axis), `'>Z'` / `'<Z'` (edges in the top / bottom plane of the bounding box), `(x, y, z)` (nearest edge), `'Feature.EdgeN'` or a list; a size that reaches the next edge is an ERR with the reason |
+| `mirror(features, plane='XY')` / `move(feature, after)` | Native mirror and feature tree reordering; `mirror('Body', 'YZ')` mirrors the whole Body shape (model one half) |
+| `variant(feature, name)` | New Body that starts from the shape of a feature of another Body (PartDesign Clone) and adds its own features: two versions of one part, every edit of the shared features reaches both |
+| `export(path, *objs, tolerance=0.01)` | Write Bodies or features to `.step`, `.stl` or `.3mf`; a feature gives the part as it was at that point of its history |
 | `dim(sk, 'r1_w', val)` | Change one named sketch dimension |
 | `chk(body=None)` / `why(name)` / `tree()` | Checks of one Body (default the active one), one failure explained, feature tree |
 | `undo()` | Undo the last committed batch and name it; refuses once right after an ERR |

@@ -30,6 +30,12 @@ def selftest():
             ok = False
         res.append((label, ok, r))
 
+    def ck_for(out):       # the same check, collecting into another list
+        def ck2(label, expr, test):
+            ck(label, expr, test)
+            out.append(res.pop())
+        return ck2
+
     def setup_failed(e):    # a line between two checks raised: report it and keep the results so far
         return ('setup', False, f'tests.py:{e.__traceback__.tb_lineno} {type(e).__name__}: {e}')
 
@@ -460,6 +466,8 @@ def selftest():
         finally:
             App.closeDocument(d8.Name)
             App.setActiveDocument(d.Name)
+        res += _course_check(ck_for)
+        App.setActiveDocument(d.Name)
         res.append(_xlink_check())
         desc, ins = _server_texts()
         n = len(ins.encode())   # Claude Code cuts server instructions at 4096; bytes are the safe measure
@@ -484,6 +492,58 @@ def selftest():
                         pass
     bad = [f'{label}: {r}' for label, good, r in res if not good]
     return f'selftest {len(res) - len(bad)}/{len(res)}' + (' | ' + ' | '.join(bad) if bad else ' OK')
+
+
+def _course_check(ck_for):
+    """The bracket of a beginner course: half a plate mirrored as a whole Body, dress-ups on
+    selected edges, a variant Body branching from a feature, export from the history."""
+    import shutil
+    import tempfile
+    res = []
+    ck = ck_for(res)
+    d9 = App.newDocument('fdmkit_course', 'fdmkit_course', True, True)
+    App.setActiveDocument(d9.Name)
+    tmp = tempfile.mkdtemp(prefix='fdmkit_export_')
+    try:
+        _init(d9)
+        ck('half_plate', "sk('b','XY'); rect('b',25,50,0,-25,at='bl'); pad('b',5)", lambda r: 'bb 25.0x50.0x5.0' in r)
+        ck('mirror_body', "mirror('Body','YZ')",
+           lambda r: 'bb 50.0x50.0x5.0' in r and d9.getObject('Body').Tip.Name == 'Mirrored'
+           and d9.getObject('Mirrored').TransformMode == 'Whole shape')
+        ck('mirror_body_noop', "mirror('Body','YZ')",
+           lambda r: 'changed nothing' in r and d9.getObject('Mirrored001') is None)
+        ck('fillet_along', "fillet('|Z', 5)",
+           lambda r: 'edges 4' in r and abs(d9.getObject('fillet').Shape.Volume - (12500 - (4 - math.pi) * 125)) < 1e-3)
+        ck('chamfer_top', "chamfer('>Z', 1)",
+           lambda r: 'chamfer: OK' in r and 'edges 8' in r and d9.getObject('Body').Tip.Name == 'chamfer')
+        n = len(d9.Objects)
+        ck('chamfer_too_big', "chamfer('<Z', 5)",
+           lambda r: r.startswith('ERR') and 'reaches the next edge' in r and len(d9.Objects) == n)
+        ck('chamfer_point', "chamfer((0, -25, 0), 0.5, name='c_pt')", lambda r: 'c_pt: OK' in r and 'edges 1' in r)
+        ck('chamfer_not_tip', "chamfer('pad.Edge1', 1)", lambda r: 'must be on the Tip c_pt' in r)
+        ck('chamfer_selector', "chamfer('top', 1)", lambda r: r.startswith('ERR') and "'|Z'" in r)
+        vf = d9.getObject('fillet').Shape.Volume
+        ck('variant', "variant('fillet', 'Slotted')",
+           lambda r: 'Slotted: OK from Body.fillet' in r and 'not shared: chamfer,c_pt' in r
+           and abs(d9.getObject('Slotted').Shape.Volume - vf) < 1e-6)
+        ck('variant_feature', "sk('vs','Slotted.XY'); slot('vs',10,5); pocket('vs', reverse=True, name='vslot')",
+           lambda r: 'vslot: OK' in r and d9.getObject('vslot').getParentGeoFeatureGroup().Name == 'Slotted')
+        ck('variant_follows', "dim('b', 'r1_w', 30)",
+           lambda r: abs(d9.getObject('Slotted').Shape.BoundBox.XLength - 60) < 1e-6
+           and abs(d9.getObject('Body').Shape.BoundBox.XLength - 60) < 1e-6)
+        ck('variant_not_feature', "variant('b', 'Bad')", lambda r: 'not a solid feature' in r and d9.getObject('Bad') is None)
+        step, mf = os.path.join(tmp, 'pad.step'), os.path.join(tmp, 'slotted.3mf')
+        ck('export_history', f"?export({step!r}, 'pad')",
+           lambda r: 'bb 30.0x50.0x5.0' in r and os.path.getsize(step) > 1000)
+        ck('export_mesh', f"?export({mf!r}, 'Slotted')", lambda r: 'Slotted V' in r and os.path.getsize(mf) > 500)
+        ck('export_relative', "?export('a.stl')", lambda r: r.startswith('ERR') and 'absolute path' in r)
+        ck('chk_course', "chk('Body'); chk('Slotted')", lambda r: 'ERR' not in r)
+    except Exception as e:
+        res.append(('course_setup', False, f'tests.py:{e.__traceback__.tb_lineno} {type(e).__name__}: {e}'))
+    finally:
+        App.closeDocument(d9.Name)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return res
 
 
 def _save_check():

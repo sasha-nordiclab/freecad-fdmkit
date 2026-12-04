@@ -22,7 +22,8 @@ slot(sk,length,width,x,y,angle) | poly(sk,[(x,y),...]) | fil(sk,(x,y),r) | half(
 Sketch shapes are fully constrained (DoF 0); names: r1_w, c1_d, s1_l...
 pad(sk,len,side='one'|'two'|'sym',reverse,length2) | pocket(sk,depth='through',reverse,depth2); side='two' needs length2/depth2 (number, expression or 'through')
 revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk,diameter,depth='through') plain; threads/drill point: help('hole')
-mirror([features],plane='XY'|datum) PartDesign::Mirrored | move(feature, after)
+mirror([features]|'Body',plane='XY'|datum) PartDesign::Mirrored (a Body name = its whole shape: model one half) | move(feature, after)
+chamfer(edges,size) | fillet(edges,r): edges of the Tip = 'all' | '|Z' along an axis | '>Z' / '<Z' top / bottom plane | (x,y,z) nearest | 'Feature.EdgeN'; last in the tree
 dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) | tree() | selftest() | reload() alone in a call
 undo() reverts the last committed call and names it; right after an ERR it refuses once.
 save(*doc_names) = save the active/named documents once the batch has committed (never in a '?' call).
@@ -36,7 +37,8 @@ help('topic') = full reference of the rarer calls (call it before first use):
  starts: start=/offset=/reference=, operation='common', up_to, project_axis, midplane
  regions: pad/pocket/revolve/groove(at=), regions, remap (one master sketch, several features)
  patterns: linear polar circular path_pattern point_pattern (rows, grids, rings)
- dressup: defeature thickness (remove Tip faces, shell)
+ dressup: defeature thickness chamfer fillet (remove Tip faces, shell, edge selectors, size limits)
+ variants: variant (new Body branching from a feature of another, PartDesign Clone), whole-Body mirror, export (STEP/STL/3MF of a Body or of a history feature)
  hole: threads, cosmetic/modelled, drill_point
  assembly: link_array rigid_group snapshot snapshot_restore mass; check() of local-origin parts
  anim: freeze_all thaw_all i10g_video (animations)

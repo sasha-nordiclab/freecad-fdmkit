@@ -18,7 +18,8 @@ import Sketcher
 __version__ = '0.6.0'
 __all__ = ['new', 'body', 'help', 'P', 'plane', 'midplane', 'sk', 'rect', 'circ', 'slot', 'poly', 'fil',
            'half', 'regions', 'remap', 'pad', 'pocket', 'hole', 'revolve', 'groove', 'linear', 'polar', 'circular',
-           'path_pattern', 'point_pattern', 'mirror', 'move', 'defeature', 'thickness',
+           'path_pattern', 'point_pattern', 'mirror', 'move', 'defeature', 'thickness', 'chamfer', 'fillet',
+           'variant', 'export',
            'dim', 'chk', 'why', 'tree', 'check', 'lint', 'case', 'sel', 'mass', 'reopen',
            'link_array', 'rigid_group', 'snapshot', 'snapshot_restore',
            'undo', 'save', 'lock', 'errors', 'selftest', 'focus', 'full', 'freeze', 'thaw',
@@ -374,7 +375,22 @@ path_pattern(features,path,count=None,spacing=None,align=False) first instance =
 point_pattern(features,points) at a sketch's points/circle centres or 'Feature.VertexN'; first = original.
 Every pattern becomes the Body Tip; a pattern that changes nothing is an ERR.""",
     'dressup': """defeature(['Tip.Face7',...]) removes faces of the Body Tip and heals | thickness(faces,value,
-mode='skin'|'recto_verso',join='arc'|'intersection',inward=True) shell; fails on complex solids""",
+mode='skin'|'recto_verso',join='arc'|'intersection',inward=True) shell; fails on complex solids
+chamfer(edges,size,size2=None,angle=None,body=None) | fillet(edges,r,body=None) native dress-ups on
+edges of the Body Tip. edges = 'all' | '|Z' straight edges along an axis | '>Z' / '<Z' edges in the
+top / bottom plane of the bounding box (X, Y, Z of the Body) | (x,y,z) nearest edge |
+'Feature.EdgeN' as sel() prints | a list of these. size2 = second leg, angle = deg from the first
+face. A leg that reaches the next edge or eats a whole face is an ERR (OCC): keep it below
+(19.99 for 20) or put the shape into the sketch (a gusset = triangle poly + pad(side='sym')).""",
+    'variants': """variant(feature, name) = new Body 'name' that starts from the shape of a feature of
+another Body (PartDesign Clone, 'name_base'): the shared features stay in the source, the variant
+adds its own (sk('s','name.XY')); a source edit reaches every variant. Branch from the last shared
+feature: keep what differs (hole pattern, slots) at the end of the source tree, move(feature, after).
+The clone ignores the source Body's Placement (local coordinates; Assembly joints place both).
+mirror('Body','YZ') mirrors the whole Body shape (model one half, TransformMode 'Whole shape').
+export(path, *objs, tolerance=0.01) = .step/.stp, .stl or .3mf (absolute path) of Bodies or of
+any feature = the part as it was at that point of its history; default the active Body; only
+when the user asks for a file.""",
     'hole': """hole(sk,diameter,depth='through',thread_type=None,thread_size=None,model_thread=False,
 cosmetic_thread=True,drill_point='flat'|'angled') blind floor flat at depth ('angled' adds a cone
 below it); threaded: diameter = nominal (4 -> M4x0.7, tap drill set)""",
@@ -466,10 +482,15 @@ def body(name):
     d = _doc()
     b = d.addObject('PartDesign::Body', name)
     d.recompute()
+    return f'{name}: OK' + ('' if _activate(b) else ' (no 3D view: helpers use the last Body)')
+
+
+def _activate(b):
+    """Make b the active Body of every 3D view of its document; the number of views set."""
     n = 0
     if App.GuiUp:
         import FreeCADGui as Gui
-        gd = Gui.getDocument(d.Name)
+        gd = Gui.getDocument(b.Document.Name)
         views = list(gd.mdiViewsOfType('Gui::View3DInventor')) if gd else []
         for v in views:       # the front tab may be a sheet or a CAM simulator: set it in every 3D view
             try:
@@ -477,7 +498,39 @@ def body(name):
                 n += 1
             except Exception:
                 pass
-    return f'{name}: OK' + ('' if n else ' (no 3D view: helpers use the last Body)')
+    return n
+
+
+def variant(feature, name):
+    """New Body `name` branching from a feature of another Body (PartDesign Clone): it starts
+    from that feature's shape and follows every later edit of the source up to that feature.
+    A Body name means its Tip. The variant's own features go after the clone `name_base`."""
+    _free(name)
+    _free(name + '_base')
+    f = _obj(feature)
+    if f.TypeId == 'PartDesign::Body':
+        f = f.Tip
+    src = f.getParentGeoFeatureGroup() if f is not None else None
+    if f is None or src is None or src.TypeId != 'PartDesign::Body' or not f.isDerivedFrom('PartDesign::Feature'):
+        raise FdmkitError(f'variant: {feature} is not a solid feature of a Body')
+    if f.Shape.isNull():
+        raise FdmkitError(f'variant: {f.Name} has no shape')
+    d = f.Document
+    b = d.addObject('PartDesign::Body', name)
+    c = d.addObject('PartDesign::FeatureBase', name + '_base')     # what PartDesign_Clone makes
+    c.BaseFeature = f
+    c.Placement = f.Placement
+    b.Group = [c]
+    b.Tip = c
+    _rc(d)
+    sh = c.Shape
+    if _bad(c) or sh.isNull() or abs(sh.Volume - f.Shape.Volume) > 1e-6:
+        raise FdmkitError(f'{c.Name}: {c.getStatusString()}')
+    _inherit_look(c, f)
+    rest = [o.Name for o in src.Group[src.Group.index(f) + 1:] if o.isDerivedFrom('PartDesign::Feature')]
+    tail = f'; not shared: {",".join(rest)}' if rest else ''
+    return (f'{name}: OK from {src.Name}.{f.Name} ' + _shape(sh) + tail
+            + ('' if _activate(b) else f" (no 3D view: sk(name, '{name}.XY'))"))
 
 
 def plane(name, base='XY', offset=0):
@@ -1676,6 +1729,111 @@ def thickness(faces, value, mode='skin', join='arc', inward=True, name=None):
     return _finish(f, None)
 
 
+_EDGE_SEL = re.compile(r'([|<>])([XYZ])')
+
+
+def _edge_pick(sh, x, who):
+    """EdgeN names of shape sh for one selector: '|Z', '>Z', '<Z' or a point (x, y, z)."""
+    if isinstance(x, tuple):
+        if len(x) != 3:
+            raise FdmkitError(f'{who}: a point is (x, y, z)')
+        v = Part.Vertex(V(*map(float, x)))
+        return [f'Edge{min((e.distToShape(v)[0], i) for i, e in enumerate(sh.Edges, 1))[1]}']
+    m = _EDGE_SEL.fullmatch(x) if isinstance(x, str) else None
+    if not m:
+        raise FdmkitError(f"{who}: edges are 'all', '|Z', '>Z', '<Z', (x, y, z) or 'Feature.EdgeN', not {x!r}")
+    op, i = m[1], 'XYZ'.index(m[2])
+    if op == '|':
+        ax = V(*[float(k == i) for k in range(3)])
+        hit = [n for n, e in enumerate(sh.Edges, 1) if isinstance(e.Curve, Part.Line)
+               and e.Curve.Direction.cross(ax).Length < 1e-7]
+    else:
+        bb = _bb(sh)
+        lim = (bb.XMax, bb.YMax, bb.ZMax)[i] if op == '>' else (bb.XMin, bb.YMin, bb.ZMin)[i]
+        hit = []
+        for n, e in enumerate(sh.Edges, 1):
+            pts = [v.Point for v in e.Vertexes] + [e.valueAt((e.FirstParameter + e.LastParameter) / 2)]
+            if all(abs(p[i] - lim) < 1e-6 for p in pts):
+                hit.append(n)
+    if not hit:
+        raise FdmkitError(f'{who}: no edge matches {x!r}')
+    return [f'Edge{n}' for n in hit]
+
+
+def _edges(edges, who, body):
+    """(Tip feature, [EdgeN, ...] or None for every edge). A dress-up on an earlier feature
+    would rebase onto it and drop the later ones, so the edges are always the Tip's."""
+    items = edges if isinstance(edges, list) else [edges]
+    named = [_ref(x) for x in items if isinstance(x, str) and _SUB.fullmatch(x)]
+    if any(not s[0].startswith('Edge') for _, s in named) or len({o.Name for o, _ in named}) > 1:
+        raise FdmkitError(f"{who}: named edges must be 'Feature.EdgeN' of one feature")
+    base = named[0][0] if named else None
+    if body is not None:
+        b = _obj(body)
+    elif base is not None:
+        b = base if base.TypeId == 'PartDesign::Body' else _owner(base)
+    else:
+        b = _body()
+    if b.TypeId != 'PartDesign::Body' or b.Tip is None or b.Tip.Shape.isNull():
+        raise FdmkitError(f'{who}: {b.Name} is not a Body with a solid')
+    tip = b.Tip
+    if base is not None and base not in (b, tip):
+        raise FdmkitError(f'{who}: edges must be on the Tip {tip.Name}, not {base.Name} '
+                          '(an earlier feature would drop the later ones); name them on the Tip')
+    if not items:
+        raise FdmkitError(f'{who}: no edges')
+    if 'all' in items:
+        return tip, None
+    subs = [s[0] for _, s in named]
+    for x in items:
+        if not (isinstance(x, str) and _SUB.fullmatch(x)):
+            subs += _edge_pick(tip.Shape, x, who)
+    return tip, list(dict.fromkeys(subs))
+
+
+def _dressup(kind, who, edges, body, name, setup):
+    if name:
+        _free(name)
+    tip, subs = _edges(edges, who, body)
+    f = _owner(tip).newObject(kind, name or who)
+    f.Base = (tip, subs or [])
+    f.UseAllEdges = subs is None
+    setup(f)
+    try:
+        return _finish(f, None) + ('' if subs is None else f' edges {len(subs)}')
+    except FdmkitError as e:
+        if 'BRep_API' not in str(e):
+            raise
+        raise FdmkitError(f'{e}: the {who} reaches the next edge or eats a whole face; keep it below that '
+                          'size (19.99 for 20), take fewer edges or put the shape into the sketch') from None
+
+
+_CHAMFERS = ('Equal distance', 'Two distances', 'Distance and Angle')
+
+
+def chamfer(edges, size, size2=None, angle=None, body=None, name=None):
+    """PartDesign Chamfer on edges of the Body Tip: 'all', '|Z' (straight edges along the axis),
+    '>Z' / '<Z' (edges in the top / bottom plane of the bounding box), (x, y, z) = nearest edge,
+    'Feature.EdgeN' as sel() prints, or a list. size2 = second leg, angle = deg from the first face."""
+    if size2 is not None and angle is not None:
+        raise FdmkitError('chamfer: size2 or angle, not both')
+
+    def setup(f):
+        _setq(f, 'Size', size)
+        f.ChamferType = _CHAMFERS[1 if size2 is not None else 2 if angle is not None else 0]
+        if size2 is not None:
+            _setq(f, 'Size2', size2)
+        if angle is not None:
+            _setq(f, 'Angle', angle)
+    return _dressup('PartDesign::Chamfer', 'chamfer', edges, body, name, setup)
+
+
+def fillet(edges, r, body=None, name=None):
+    """PartDesign Fillet of radius r on edges of the Body Tip; edges as in chamfer(). FDM: only
+    edges along print Z (rules.md \"Edges, by print direction\")."""
+    return _dressup('PartDesign::Fillet', 'fillet', edges, body, name, lambda f: _setq(f, 'Radius', r))
+
+
 def move(feature, after):
     """Move a feature or sketch to just after another one in its Body."""
     f, t = _obj(feature), _obj(after)
@@ -1698,17 +1856,25 @@ def move(feature, after):
 
 def mirror(features, plane='XY', name=None):
     """PartDesign::Mirrored of features (a name or a list) about a body origin plane or datum,
-    placed after the last of them."""
+    placed after the last of them. A Body name mirrors its whole shape (one half modelled,
+    TransformMode 'Whole shape'), as the new Tip."""
     fs = [_obj(x) for x in ([features] if isinstance(features, str) else features)]
-    b = _owner(fs[0]) if fs else _body()
+    whole = len(fs) == 1 and fs[0].TypeId == 'PartDesign::Body'
+    b = fs[0] if whole else _owner(fs[0]) if fs else _body()
+    if whole and (b.Tip is None or b.Tip.Shape.isNull()):
+        raise FdmkitError(f'mirror: {b.Name} has no solid')
     if name:
         _free(name)
     ref = _origin(b, plane) if plane in _ORIGIN else _obj(plane)
     m = b.newObject('PartDesign::Mirrored', name or 'Mirrored')
-    m.Originals = fs
+    if whole:
+        _need(m, 'TransformMode')
+        m.TransformMode = 'Whole shape'
+    else:
+        m.Originals = fs
     m.MirrorPlane = (ref, [''])
-    last = max(fs, key=b.Group.index)
-    if b.Group.index(m) != b.Group.index(last) + 1:
+    last = m if whole else max(fs, key=b.Group.index)
+    if not whole and b.Group.index(m) != b.Group.index(last) + 1:
         b.removeObject(m)
         b.insertObject(m, last, True)
     if b.Tip is None or b.Group.index(m) > b.Group.index(b.Tip):
@@ -1717,7 +1883,12 @@ def mirror(features, plane='XY', name=None):
     sh = m.Shape
     if _bad(m) or sh.isNull() or not _valid(m, sh) or len(sh.Solids) != 1:
         raise FdmkitError(f'{m.Name}: {m.getStatusString()} solids {len(sh.Solids)}')
-    _inherit_look(m, m.BaseFeature)
+    prev = m.BaseFeature
+    if whole and prev and abs(_vol(m, sh) - _vol(prev)) < 1e-6:
+        raise FdmkitError(f'{m.Name}: changed nothing; the Body already lies on both sides of {plane}')
+    _inherit_look(m, prev)
+    if whole and prev:
+        prev.Visibility = False
     return f'{m.Name}: OK ' + _shape(sh, _vol(m, sh))
 
 
@@ -2668,6 +2839,33 @@ def save(*names, frozen=False):
         for x in docs:
             x.save()
     return 'save: ' + ', '.join(x.Name for x in docs)
+
+
+def export(path, *objs, tolerance=0.01):
+    """Write Bodies or features to path: .step/.stp (exact) or .stl/.3mf (mesh within tolerance
+    mm). A feature exports the part as it was at that point of its history; default the active
+    Body. Changes nothing in the document."""
+    path = os.path.expanduser(str(path))
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in ('.step', '.stp', '.stl', '.3mf'):
+        raise FdmkitError(f'export: {ext or "no extension"}: expected .step, .stp, .stl or .3mf')
+    if not os.path.isabs(path) or not os.path.isdir(os.path.dirname(path)):
+        raise FdmkitError(f'export: {path}: absolute path in an existing folder needed')
+    os_ = [_obj(o) for o in objs] or [_body()]
+    for o in os_:
+        sh = getattr(o, 'Shape', None)
+        if sh is None or sh.isNull() or not sh.Solids:
+            raise FdmkitError(f'export: {o.Name} has no solid')
+    if ext in ('.step', '.stp'):
+        import Import
+        Import.export(os_, path)
+    else:
+        import Mesh
+        Mesh.export(os_, path, float(tolerance))
+    if not os.path.isfile(path) or not os.path.getsize(path):
+        raise FdmkitError(f'export: {path} was not written')
+    what = ', '.join(f'{o.Name} ' + _shape(o.Shape) for o in os_)
+    return f'export: {path} {os.path.getsize(path)} bytes; {what}'
 
 
 # ---------------------------------------------------------------- input lock

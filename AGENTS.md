@@ -29,7 +29,8 @@ Workflow: one working FCStd per project, history in Git; one small change -> foc
 
 ## Probed facts
 - Tip: `body.newObject()` of a pattern/Mirrored leaves the Tip on the original; `_pattern()`/`mirror()` set it. Patterns get BaseFeature only on recompute: compare volumes after `_rc`.
-- DressUp (Defeaturing, Thickness) on an earlier feature drops later features: Tip faces only. Thickness `Reversed=True` (default) = inwards; OCC fails on a grooved cylinder.
+- DressUp (Defeaturing, Thickness, Chamfer, Fillet) on an earlier feature drops later features: Tip faces/edges only. Chamfer/Fillet whose leg reaches the next edge: `BRep_API: command not done` (5 on a 5 wide face fails, 4.99 works); `UseAllEdges=True` ignores the subs of `Base`.
+- Mirrored `TransformMode='Whole shape'` mirrors the Body shape, `Originals` may stay empty (`mirror('Body', plane)`). PartDesign Clone = `PartDesign::FeatureBase` with `BaseFeature` = the source feature, first in a new Body (`variant()`): follows the source shape, not the source Body's Placement. Thickness `Reversed=True` (default) = inwards; OCC fails on a grooved cylinder.
 - PathPattern `RelativeToFirst=False` (default) can miss the solid silently: kit sets True. PointPattern: sketch circle centres, first = original.
 - LinearPattern `Mode` Extent/Spacing (Spacing reads `Offset`); grid via `Direction2`/`Occurrences2`/`Mode2`/`Offset2`; `SuppressedIndices` flat = i*Occurrences2 + j (`SuppressedPositions` = (i, j)); indices set before `Occurrences` are dropped, so `linear()` sets them last (`polar` keeps them). `Part::LinkArrayLinear`: `Spacing` reads `Offset`, `Extent` reads `Length`.
 - Assembly RigidGroup and Snapshot are App::FeaturePython proxies working without an active assembly. `mass()` uses OCC solid properties; the 'Default' material density 1e-9 kg/mm³ is a placeholder.
