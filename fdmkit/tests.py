@@ -538,6 +538,21 @@ def _course_check(ck_for):
         ck('export_mesh', f"?export({mf!r}, 'Slotted')", lambda r: 'Slotted V' in r and os.path.getsize(mf) > 500)
         ck('export_relative', "?export('a.stl')", lambda r: r.startswith('ERR') and 'absolute path' in r)
         ck('chk_course', "chk('Body'); chk('Slotted')", lambda r: 'ERR' not in r)
+        # a profile closed by its numbers only, an open stub and an edge on another edge
+        ck('loose_setup', "s = App.ActiveDocument.Slotted.newObject('Sketcher::SketchObject', 'loose'); "
+           "s.AttachmentSupport = (App.ActiveDocument.Slotted.Origin.OriginFeatures[3], ['']); s.MapMode = 'FlatFace'; "
+           "p = [App.Vector(0,0,0), App.Vector(8,0,0), App.Vector(8,6,0), App.Vector(0,6,0)]; "
+           "g = s.addGeometry([Part.LineSegment(p[i], p[(i+1)%4]) for i in range(4)]); "
+           "import Sketcher; s.addConstraint([Sketcher.Constraint('Coincident', g[i], 2, g[i+1], 1) for i in range(3)]); "
+           "why('loose')",
+           lambda r: 'g0.start meets g3.end at (0, 0) without coincident' in r and 'open end' not in r)
+        ck('lint_clean_profiles', "lint()", lambda r: 'meets' not in r and 'open end' not in r and 'lies on' not in r)
+        n = len(d9.Objects)
+        ck('loose_stub', "s = App.ActiveDocument.loose; s.addGeometry(Part.LineSegment(App.Vector(8,6,0), App.Vector(12,9,0))); "
+           "s.addGeometry(Part.LineSegment(App.Vector(2,0,0), App.Vector(5,0,0))); why('loose')",
+           lambda r: 'open end g4.end (12, 9)' in r and 'g5 lies on g0' in r)
+        ck('pad_names_gap', "pad('loose', 2)",
+           lambda r: r.startswith('ERR') and 'open end g4.end (12, 9)' in r and len(d9.Objects) == n)
     except Exception as e:
         res.append(('course_setup', False, f'tests.py:{e.__traceback__.tb_lineno} {type(e).__name__}: {e}'))
     finally:

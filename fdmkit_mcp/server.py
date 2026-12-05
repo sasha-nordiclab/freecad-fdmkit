@@ -24,7 +24,7 @@ pad(sk,len,side='one'|'two'|'sym',reverse,length2) | pocket(sk,depth='through',r
 revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk,diameter,depth='through') plain; threads/drill point: help('hole')
 mirror([features]|'Body',plane='XY'|datum) PartDesign::Mirrored (a Body name = its whole shape: model one half) | move(feature, after)
 chamfer(edges,size) | fillet(edges,r): edges of the Tip = 'all' | '|Z' along an axis | '>Z' / '<Z' top / bottom plane | (x,y,z) nearest | 'Feature.EdgeN'; last in the tree
-dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) | tree() | selftest() | reload() alone in a call
+dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) (sketch: free geometry gN.pos, bad constraints, open ends, overlaps) | tree() | selftest() | reload() alone in a call
 undo() reverts the last committed call and names it; right after an ERR it refuses once.
 save(*doc_names) = save the active/named documents once the batch has committed (never in a '?' call).
 The user's mouse and keyboard are locked out of FreeCAD during a call and 30 s after it (Esc unlocks);
@@ -51,7 +51,7 @@ those Bodies + params until full(); full() = one recompute + Assembly solve (rep
 freeze('Name',...) / thaw(...) = Std_ToggleFreeze heavy objects (Assembly, gears, STEP).
 CHECK: check() = whole document: one valid solid per Body, no errors, DoF 0, no Body
 intersections, every Fasteners object on a hole axis; local-origin parts: check(*assembly_link_names) |
-lint() = traps: lost or unused sketch regions, lost refs, hole sketch tangent to a cylinder, countersink apex on the
+lint() = traps: profile sketches with open ends / ends meeting without coincident / overlapping edges, lost or unused sketch regions, lost refs, hole sketch tangent to a cylinder, countersink apex on the
 hole floor, sketches placed by plain numbers, cross-Body expression refs, unused params |
 case('alias'|'sheet.alias', value) = set (a bare number keeps the cell's unit), check(), restore
 (stress test) | errors() = new errors/tracebacks in FreeCAD's Report view (addons, recomputes, GUI);

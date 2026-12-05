@@ -654,6 +654,51 @@ def _sk_issue(s):
     return '; '.join(out)
 
 
+def _sk_loose(s, overlaps=True):
+    """Profile faults the solver does not report, as text: open ends, ends that meet without a
+    coincident constraint (closed only until a dimension changes) and defining edges lying on
+    each other. Construction geometry is skipped; an end held by point-on-object is a
+    T-junction of a region sketch and counts as closed."""
+    geo = [(i, g) for i, g in enumerate(s.Geometry) if not s.getConstruction(i)]
+    ends = [(i, p, pt) for i, g in geo if hasattr(g, 'StartPoint')
+            for p, pt in ((1, g.StartPoint), (2, g.EndPoint)) if g.StartPoint.distanceToPoint(g.EndPoint) > 1e-7]
+    tied, held = set(), set()
+    for c in s.Constraints:
+        if c.Type in ('Coincident', 'Tangent', 'Perpendicular') and c.FirstPos in (1, 2) and c.SecondPos in (1, 2):
+            tied |= {(c.First, int(c.FirstPos)), (c.Second, int(c.SecondPos))}
+        elif c.Type == 'PointOnObject' and c.FirstPos in (1, 2):
+            held.add((c.First, int(c.FirstPos)))
+    at = lambda pt: f'({pt.x:.4g}, {pt.y:.4g})'
+    out, seen = [], set()
+    for i, p, pt in ends:
+        if (i, p) in tied or (i, p) in held or (i, p) in seen:
+            continue
+        near = [(j, q) for j, q, o in ends if (j, q) != (i, p) and o.distanceToPoint(pt) < 1e-6]
+        if not near:
+            out.append(f'open end g{i}.{_POS[p]} {at(pt)}')
+        else:
+            seen |= {x for x in near if x not in tied}
+            out.append(f'g{i}.{_POS[p]} meets ' + ','.join(f'g{j}.{_POS[q]}' for j, q in near)
+                       + f' at {at(pt)} without coincident')
+    if overlaps:
+        lines = [(i, g) for i, g in geo if isinstance(g, Part.LineSegment)]
+        for n, (i, a) in enumerate(lines):
+            u = a.EndPoint - a.StartPoint
+            ln = u.Length
+            if ln < 1e-9:
+                continue
+            for j, b in lines[n + 1:]:
+                t = [(q - a.StartPoint).dot(u) / ln for q in (b.StartPoint, b.EndPoint)]
+                off = [((q - a.StartPoint).cross(u)).Length / ln for q in (b.StartPoint, b.EndPoint)]
+                if max(off) < 1e-6 and min(max(t), ln) - max(min(t), 0) > 1e-6:
+                    out.append(f'g{j} lies on g{i}')
+        rounds = [(i, g) for i, g in geo if isinstance(g, Part.Circle)]
+        for n, (i, a) in enumerate(rounds):
+            out += [f'g{j} lies on g{i}' for j, b in rounds[n + 1:]
+                    if a.Center.distanceToPoint(b.Center) < 1e-6 and abs(a.Radius - b.Radius) < 1e-6]
+    return '; '.join(out)
+
+
 def _sk_clash(s):
     """Conflicting, redundant or malformed constraints after a solve."""
     return any(getattr(s, a, None) for a in ('ConflictingConstraints', 'RedundantConstraints',
@@ -1320,7 +1365,9 @@ def _finish(f, s):
     _rc(f.Document)
     bad = [o for o in (s, f) if o and _bad(o)]
     if bad:
-        raise FdmkitError('; '.join(f'{o.Name}: {o.getStatusString()}' for o in bad))
+        loose = _sk_loose(s, False) if s else ''
+        raise FdmkitError('; '.join(f'{o.Name}: {o.getStatusString()}' for o in bad)
+                          + (f'; {s.Name}: {loose}' if loose else ''))
     sh = f.Shape
     if sh.isNull() or not _valid(f, sh) or len(sh.Solids) != 1:
         raise FdmkitError(f'{f.Name}: ' + ('no shape' if sh.isNull() else f'solids {len(sh.Solids)}'))
@@ -1920,8 +1967,13 @@ def chk(body=None):
 def why(name):
     o = _obj(name)
     if o.TypeId == 'Sketcher::SketchObject':
-        return f'{o.Name}: ' + (_sk_issue(o) or f'DoF 0, {o.ConstraintCount} constraints')
-    return f'{o.Name}: {o.getStatusString()} {",".join(o.State)}'
+        loose = _sk_loose(o)
+        return (f'{o.Name}: ' + (_sk_issue(o) or f'DoF 0, {o.ConstraintCount} constraints')
+                + (f'; {loose}' if loose else ''))
+    pr = getattr(o, 'Profile', None) if 'Profile' in o.PropertiesList else None
+    sk_ = pr[0] if pr and getattr(pr[0], 'TypeId', '') == 'Sketcher::SketchObject' else None
+    loose = '; '.join(x for x in (_sk_issue(sk_), _sk_loose(sk_, not (pr[1] and any(pr[1])))) if x) if sk_ and _bad(o) else ''
+    return f'{o.Name}: {o.getStatusString()} {",".join(o.State)}' + (f' | profile {sk_.Name}: {loose}' if loose else '')
 
 
 def tree():
@@ -2134,8 +2186,9 @@ def _lost_refs(o):
 
 
 def lint():
-    """Traps found in real models: a Hole sketch tangent to a cylinder (OCC drops holes
-    at random), a countersink apex on the hole floor, deactivated sketches placed by
+    """Traps found in real models: profile sketches with open ends, ends that meet without
+    a coincident constraint or edges lying on each other, a Hole sketch tangent to a cylinder
+    (OCC drops holes at random), a countersink apex on the hole floor, deactivated sketches placed by
     plain numbers, expressions reaching into another Body, unused params aliases, lost
     sketch regions, sketch regions no feature uses beside features with picked regions."""
     d = _doc()
@@ -2156,6 +2209,10 @@ def lint():
             fix = f'remap("{o.Name}", (x, y))' if prop == 'Profile' else 'set it again'
             out.append(f'{o.Name}.{prop}: lost {",".join(lost)}, {fix}')
     for name, users in _region_users(d).items():
+        # a profile that is closed by its numbers only opens with the next driver change
+        loose = _sk_loose(d.getObject(name), any(idx is None for _, idx in users))
+        if loose:
+            out.append(f'{name}: {loose}')
         pts = _forgotten_regions(d.getObject(name), users)
         if pts:
             who = ','.join(o.Name for o, _ in users)
