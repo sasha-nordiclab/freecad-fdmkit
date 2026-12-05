@@ -16,8 +16,8 @@ import Part
 import Sketcher
 
 __version__ = '0.6.0'
-__all__ = ['new', 'body', 'help', 'P', 'plane', 'midplane', 'sk', 'rect', 'circ', 'slot', 'poly', 'fil',
-           'half', 'regions', 'remap', 'pad', 'pocket', 'hole', 'revolve', 'groove', 'linear', 'polar', 'circular',
+__all__ = ['new', 'body', 'help', 'P', 'plane', 'midplane', 'sk', 'rect', 'circ', 'slot', 'arc_slot', 'poly',
+           'fil', 'half', 'regions', 'remap', 'pad', 'pocket', 'hole', 'revolve', 'groove', 'linear', 'polar', 'circular',
            'path_pattern', 'point_pattern', 'mirror', 'move', 'defeature', 'thickness', 'chamfer', 'fillet',
            'variant', 'export',
            'dim', 'chk', 'why', 'tree', 'check', 'lint', 'case', 'sel', 'mass', 'reopen',
@@ -358,6 +358,9 @@ offset=expr (revolve/groove: deg),reference='XY'|datum|(sk,(x,y))); pocket/groov
 Offset runs along the feature: pad +normal, pocket into the cut (pocket offset=-6 starts 6 above).
 revolve/groove(...,project_axis=True (axis outside the sketch plane), type='angle'|'up_to_face'|
 'up_to_first'|'up_to_last'(revolve)|'through'(groove), up_to=plane|'Feature.FaceN')
+pad(sk,up_to=plane|datum|'Feature.FaceN'|'first'|'last') / pocket(sk,up_to=...|'first') end at that
+face and follow it (no length to keep in step); reference= takes 'Feature.FaceN' too. Prefer a datum
+or origin plane; a FaceN name only on a stable early feature (later edits can renumber faces).
 midplane(name,a,b) datum midway between two planes/faces (bisector if not parallel)""",
     'regions': """Sketch regions (26.3 internals): pad/pocket/revolve/groove(...,at=(x,y)|[(x,y),...]) use
 only the closed regions under those sketch-coord points, so one master sketch drives several
@@ -393,7 +396,10 @@ any feature = the part as it was at that point of its history; default the activ
 when the user asks for a file.""",
     'hole': """hole(sk,diameter,depth='through',thread_type=None,thread_size=None,model_thread=False,
 cosmetic_thread=True,drill_point='flat'|'angled') blind floor flat at depth ('angled' adds a cone
-below it); threaded: diameter = nominal (4 -> M4x0.7, tap drill set)""",
+below it); threaded: diameter = nominal (4 -> M4x0.7, tap drill set); reverse=True drills against
+the sketch normal. hole('Feature.EdgeN'|(x,y,z)|[...],diameter,...) = re-drill existing holes from
+their circular edges on the Tip, no sketch (variant halves of a split part: Ø clearance in one,
+thread_type= in the other; the pitch stays in the one source sketch).""",
     'assembly': """link_array(source,'linear'|'polar'|'path'|'point',count,step,axis,angle,path,
 points,into=assembly) = App::Link instances, joints attach to any | rigid_group(*links) joint |
 snapshot(name) store/re-capture placements+visibility | snapshot_restore(name,solve=True)
@@ -708,7 +714,7 @@ def _sk_clash(s):
 # Consecutive sketch statements of one run() batch share ONE document recompute: each would
 # otherwise recompute the Body, its links and joints and re-solve the Assembly (see _run).
 _lazy = {'on': False, 'docs': set(), 'sketches': set()}
-_LAZY_CALLS = ('sk', 'rect', 'circ', 'slot', 'poly', 'fil')
+_LAZY_CALLS = ('sk', 'rect', 'circ', 'slot', 'arc_slot', 'poly', 'fil')
 
 
 def _rc_later(s):
@@ -823,6 +829,43 @@ def slot(sketch, length, width, x=0, y=0, angle=0, name=None):
     else:
         _dim(acc, C('Angle', l1, t), n + '_a', f'({angle}) * 1 deg' if isinstance(angle, str) else angle)
     _place(s, acc, cp, 1, x, y, n)
+    _commit(s, acc)
+    return _sk_done(s, n)
+
+
+def arc_slot(sketch, radius, angle, width, x=0, y=0, start=0, name=None):
+    """Curved slot (angular adjustment): centre line an arc of `radius` about (x, y), from
+    `start` deg (off the sketch H axis) over `angle` deg counter-clockwise, round ends, `width` wide.
+    Dimensions <name>_r, _a, _w and _s (start, when not 0)."""
+    s = _sk(sketch)
+    n = _auto(s, 'a', name)
+    R, A, W, X, Y, S = (_val(s, v) for v in (radius, angle, width, x, y, start))
+    if not (0 < W < 2 * R and 0 < A and A * math.pi / 180 * R + W < 2 * math.pi * R):
+        raise FdmkitError(f'arc_slot: need 0 < width {W:g} < 2 x radius {R:g} and ends that do not meet '
+                          f'(angle {A:g})')
+    t0, t1 = math.radians(S), math.radians(S + A)
+    c, z = V(X, Y, 0), V(0, 0, 1)
+    p0, p1 = (c + V(math.cos(t), math.sin(t), 0) * R for t in (t0, t1))
+    outer, inner, cap1, cap0 = s.addGeometry(
+        [Part.ArcOfCircle(Part.Circle(c, z, R + W / 2), t0, t1),
+         Part.ArcOfCircle(Part.Circle(c, z, R - W / 2), t0, t1),
+         Part.ArcOfCircle(Part.Circle(p1, z, W / 2), t1, t1 + math.pi),
+         Part.ArcOfCircle(Part.Circle(p0, z, W / 2), t0 + math.pi, t0 + 2 * math.pi)])
+    l0, l1 = s.addGeometry([Part.LineSegment(c, p0), Part.LineSegment(c, p1)], True)
+    acc = ([C('Coincident', outer, 3, inner, 3),
+            C('Tangent', outer, 2, cap1, 1), C('Tangent', cap1, 2, inner, 2),
+            C('Tangent', inner, 1, cap0, 1), C('Tangent', cap0, 2, outer, 1),
+            C('Coincident', l0, 1, outer, 3), C('Coincident', l0, 2, cap0, 3),
+            C('Coincident', l1, 1, outer, 3), C('Coincident', l1, 2, cap1, 3)], [])
+    deg = lambda v: f'({v}) * 1 deg' if isinstance(v, str) else v
+    _dim(acc, C('Distance', l0, R), n + '_r', radius)
+    _dim(acc, C('Diameter', cap0, W), n + '_w', width)
+    _dim(acc, C('Angle', l0, 1, l1, 1, t1 - t0), n + '_a', deg(angle))
+    if _zero(start):
+        acc[0].append(C('Horizontal', l0))
+    else:
+        _dim(acc, C('Angle', l0, t0), n + '_s', deg(start))
+    _place(s, acc, outer, 3, x, y, n)
     _commit(s, acc)
     return _sk_done(s, n)
 
@@ -1422,16 +1465,21 @@ def _set_start(f, start, offset, reference):
         _setq(f, 'StartOffset', offset)
     else:
         if reference is None or offset != 0:
-            raise FdmkitError('start=reference needs a plane or sketch region and no offset')
+            raise FdmkitError('start=reference needs a plane, Feature.FaceN or sketch region and no offset')
         _need(f, 'StartReference')
         if isinstance(reference, tuple):   # (sketch, (x, y)): the region under the point
             s = _sk(reference[0])
             f.StartReference = (s, _region_names(s, reference[1]))
         else:
-            ref = _origin(_owner(f), reference) if reference in _ORIGIN else _obj(reference)
-            if ref.TypeId not in ('PartDesign::Plane', 'App::Plane'):
-                raise FdmkitError(f'{reference}: not a plane; a sketch region is (sketch, (x, y))')
-            f.StartReference = (ref, [''])
+            m = _SUB.fullmatch(reference) if reference not in _ORIGIN else None
+            if m and m[2].startswith('Face'):       # a face of the solid, as sel() prints it
+                f.StartReference = (_obj(m[1]), [m[2]])
+            else:
+                ref = _origin(_owner(f), reference) if reference in _ORIGIN else _obj(reference)
+                if ref.TypeId not in ('PartDesign::Plane', 'App::Plane'):
+                    raise FdmkitError(f"{reference}: not a plane or 'Feature.FaceN'; "
+                                      'a sketch region is (sketch, (x, y))')
+                f.StartReference = (ref, [''])
     f.StartType = _STARTS[start]
 
 
@@ -1457,13 +1505,35 @@ def _set_side(f, side, length2):
         _setq(f, 'Length2', length2)
 
 
-def pad(sketch, length, name=None, side='one', reverse=False,
-        start='profile', offset=0, reference=None, at=None, length2=None):
+_UPTO = {'first': 'UpToFirst', 'last': 'UpToLast'}
+
+
+def _set_upto(f, up_to, side):
+    """End the pad/pocket at a plane or 'Feature.FaceN' (it follows that face), or at the
+    'first' / 'last' face it meets. Type goes first: setting it resets SideType."""
+    if side != 'one':
+        raise FdmkitError("up_to works with side='one' only")
+    kind = _UPTO.get(up_to) if isinstance(up_to, str) else None
+    if kind and kind not in f.getEnumerationsOfProperty('Type'):
+        raise FdmkitError(f'{f.TypeId}: up_to={up_to!r} unavailable')
+    f.Type = kind or 'UpToFace'
+    if not kind:
+        f.UpToFace = _ref(up_to, _owner(f))
+
+
+def pad(sketch, length=None, name=None, side='one', reverse=False,
+        start='profile', offset=0, reference=None, at=None, length2=None, up_to=None):
     """at: (x, y) or [(x, y), ...] in sketch coords picks only the regions under
     those points (26.3 sketch internals); None pads the whole sketch.
-    side='two' pads length one way and length2 the other."""
+    side='two' pads length one way and length2 the other.
+    up_to (instead of length): plane, datum or 'Feature.FaceN' to stop at, 'first' or 'last'."""
+    if (length is None) == (up_to is None):
+        raise FdmkitError('pad: give a length or up_to, not both')
     f, s = _feature('PartDesign::Pad', name, sketch, at)
-    _setq(f, 'Length', length)
+    if up_to is not None:
+        _set_upto(f, up_to, side)
+    else:
+        _setq(f, 'Length', length)
     _set_side(f, side, length2)
     f.Reversed = reverse
     _set_start(f, start, offset, reference)
@@ -1471,9 +1541,15 @@ def pad(sketch, length, name=None, side='one', reverse=False,
 
 
 def pocket(sketch, depth='through', name=None, side='one', reverse=False,
-           start='profile', offset=0, reference=None, operation='subtract', at=None, depth2=None):
+           start='profile', offset=0, reference=None, operation='subtract', at=None, depth2=None,
+           up_to=None):
+    """up_to (instead of depth): plane, datum or 'Feature.FaceN' the cut stops at, or 'first'."""
+    if up_to is not None and depth != 'through':
+        raise FdmkitError('pocket: give a depth or up_to, not both')
     f, s = _feature('PartDesign::Pocket', name, sketch, at)
-    if depth == 'through':
+    if up_to is not None:
+        _set_upto(f, up_to, side)
+    elif depth == 'through':
         f.Type = 'ThroughAll'
     else:
         _setq(f, 'Length', depth)
@@ -1489,15 +1565,31 @@ _DRILL = {'flat': 'Flat', 'angled': 'Angled'}
 
 def hole(sketch, diameter, depth='through', name=None, start='profile',
          offset=0, reference=None, thread_type=None, thread_size=None,
-         model_thread=False, cosmetic_thread=True, operation='subtract', drill_point='flat'):
+         model_thread=False, cosmetic_thread=True, operation='subtract', drill_point='flat',
+         reverse=False):
     """PartDesign Hole on fully constrained circle centres; cosmetic thread is metadata.
+    Instead of a sketch: circular edges of the Tip ('Feature.EdgeN', (x, y, z) or a list) re-drill
+    existing holes on their own axes (clearance in one half, thread in the other); the direction
+    is found by itself. reverse=True drills a sketch hole against the sketch normal.
     Threaded: diameter is the nominal size (4 -> M4x0.7) unless thread_size is given;
     FreeCAD then sets the tap drill diameter. drill_point='angled' adds the 118° cone
     BELOW depth (it can pierce a thin floor); 'flat' keeps the floor at depth."""
     if thread_type is None and (thread_size is not None or model_thread):
         raise FdmkitError('hole: thread_type required for thread_size or model_thread')
     point = _pick(_DRILL, drill_point, 'drill_point')
-    f, s = _feature('PartDesign::Hole', name, sketch)
+    on_edges = isinstance(sketch, (list, tuple)) or (isinstance(sketch, str) and _SUB.fullmatch(sketch))
+    if on_edges:
+        if name:
+            _free(name)
+        tip, subs = _edges(sketch, 'hole', None)
+        if not subs or any(not isinstance(tip.Shape.getElement(e).Curve, Part.Circle) for e in subs):
+            raise FdmkitError('hole: the edges must be circular edges of the Tip')
+        f, s = _owner(tip).newObject('PartDesign::Hole', name or 'hole'), None
+        f.Profile = (tip, subs)
+        _rc(f.Document)         # a Hole needs its base recomputed before its properties are set
+    else:
+        f, s = _feature('PartDesign::Hole', name, sketch)
+    f.Reversed = reverse
     if depth == 'through':
         f.DepthType = 'ThroughAll'
     else:
@@ -1527,6 +1619,10 @@ def hole(sketch, diameter, depth='through', name=None, start='profile',
         f.CosmeticThread = bool(cosmetic_thread)
     else:
         _setq(f, 'Diameter', diameter)
+    if on_edges and not reverse:        # an edge has no side: drill into the material
+        _rc(f.Document)
+        if abs(f.Shape.Volume - f.BaseFeature.Shape.Volume) < 1e-6:
+            f.Reversed = True
     r = _finish(f, s)
     if thread_type is not None:
         thread = f', {f.ThreadSize} drill {_num(f.Diameter)}'

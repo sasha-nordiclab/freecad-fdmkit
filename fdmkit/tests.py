@@ -474,6 +474,7 @@ def selftest():
             App.closeDocument(d8.Name)
             App.setActiveDocument(d.Name)
         res += _course_check(ck_for)
+        res += _upto_check(ck_for)
         App.setActiveDocument(d.Name)
         res.append(_xlink_check())
         desc, ins = _server_texts()
@@ -565,6 +566,65 @@ def _course_check(ck_for):
     finally:
         App.closeDocument(d9.Name)
         shutil.rmtree(tmp, ignore_errors=True)
+    return res
+
+
+
+def _upto_check(ck_for):
+    """Calls a video course leans on: curved slot, pad/pocket up to a face, start on a face of the
+    solid, a Hole drilled against the sketch normal and Holes re-drilled from existing edges."""
+    res = []
+    ck = ck_for(res)
+    d = App.newDocument('fdmkit_upto', 'fdmkit_upto', True, True)
+    App.setActiveDocument(d.Name)
+    vol = lambda n: d.getObject(n).Shape.Volume
+    try:
+        _init(d)
+        ck('upto_block', "sk('c','XY'); rect('c',40,30); pad('c',20); plane('lvl','XY',12)", lambda r: 'lvl: OK' in r)
+        ck('pad_up_to', "sk('boss','XY'); circ('boss',6,20,0); pad('boss', up_to='lvl', name='boss_pad')",
+           lambda r: 'boss_pad: OK' in r and d.getObject('boss_pad').Type == 'UpToFace'
+           and abs(vol('boss_pad') - 24000 - math.pi * 4.5 * 12) < 1e-3)
+        ck('pad_length_or_up_to', "sk('x','XY'); circ('x',6,-20,0); pad('x')",
+           lambda r: 'length or up_to' in r and d.getObject('x') is None)
+        ck('arc_slot', "sk('as','XY'); arc_slot('as', 10, 60, 4, start=-30)",
+           lambda r: r.endswith('DoF 0') and abs(d.getObject('as').getDatum('a1_a').Value - 60) < 1e-9)
+        ck('arc_slot_bad', "arc_slot('as', 2, 60, 4)", lambda r: r.startswith('ERR') and 'width' in r)
+        ck('pocket_up_to', "pocket('as', up_to='lvl', name='slot_cut')",
+           lambda r: 'slot_cut: OK' in r
+           and abs(vol('boss_pad') - vol('slot_cut') - (10 * math.pi / 3 * 4 + math.pi * 4) * 12) < 1e-3)
+        ck('arc_slot_param', "P(slot_r='9 mm', slot_a='40 deg'); sk('as2','XY'); "
+           "arc_slot('as2', 'slot_r', 'slot_a', 3, -4, 0, start=160)",
+           lambda r: r.endswith('DoF 0') and abs(d.getObject('as2').getDatum('a1_r').Value - 9) < 1e-9
+           and abs(d.getObject('as2').getDatum('a1_a').Value - 40) < 1e-9)
+        top = next(i for i, f in enumerate(d.getObject('pad').Shape.Faces, 1) if abs(f.CenterOfMass.z - 20) < 1e-6)
+        ck('start_on_face', f"sk('st','XY'); circ('st',4,-10,0); "
+           f"pad('st', 3, start='reference', reference='pad.Face{top}', name='stud')",
+           lambda r: 'stud: OK' in r and abs(d.getObject('stud').Shape.BoundBox.ZMax - 23) < 1e-6)
+        ck('hole_reverse', "sk('h','XY'); circ('h',3,-14,10); circ('h',3,-14,-10); hole('h', 3, reverse=True, name='drill')",
+           lambda r: 'drill: OK' in r and abs(vol('stud') - vol('drill') - 2 * math.pi * 2.25 * 20) < 1e-3)
+        low = [f'drill.Edge{i}' for i, e in enumerate(d.getObject('drill').Shape.Edges, 1)
+               if isinstance(e.Curve, Part.Circle) and abs(e.Curve.Radius - 1.5) < 1e-6 and abs(e.CenterOfMass.z) < 1e-6]
+        ck('hole_on_edges', f"hole({low!r}, 5, depth=4, name='cbore')",
+           lambda r: 'cbore: OK' in r and len(low) == 2
+           and abs(vol('drill') - vol('cbore') - 2 * math.pi * (6.25 - 2.25) * 4) < 1e-3)
+        ck('hole_on_point', "hole((-14, 10, 20), 4, depth=6, thread_type='ISOMetricProfile', name='tap')",
+           lambda r: 'tap: OK' in r and 'M4x0.7 drill 3.3' in r and vol('tap') < vol('cbore'))
+        n = len(d.Objects)
+        ck('hole_edge_not_round', "hole((20, 15, 10), 3)",
+           lambda r: r.startswith('ERR') and 'circular' in r and len(d.Objects) == n)
+        ck('chk_upto', "chk()", lambda r: r.startswith('OK'))
+        # one part made whole, then two variant Bodies that each cut the other half away
+        ck('split_upper', "variant('tap','Upper'); sk('cu','Upper.XZ'); rect('cu',60,40,0,10); pocket('cu', name='cut_u')",
+           lambda r: 'cut_u: OK' in r)
+        ck('split_lower', "variant('tap','Lower'); sk('cl','Lower.XZ'); rect('cl',60,40,0,10); "
+           "pocket('cl', reverse=True, name='cut_l')",
+           lambda r: 'cut_l: OK' in r and abs(vol('cut_u') + vol('cut_l') - vol('tap')) < 1e-3
+           and all(abs(d.getObject(n).Shape.BoundBox.YLength - 15) < 1e-6 for n in ('cut_u', 'cut_l'))
+           and abs(d.getObject('cut_u').Shape.BoundBox.YMin - d.getObject('cut_l').Shape.BoundBox.YMin) > 14)
+    except Exception as e:
+        res.append(('upto_setup', False, f'tests.py:{e.__traceback__.tb_lineno} {type(e).__name__}: {e}'))
+    finally:
+        App.closeDocument(d.Name)
     return res
 
 

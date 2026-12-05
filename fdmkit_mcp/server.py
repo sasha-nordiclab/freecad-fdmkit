@@ -18,10 +18,10 @@ Lengths/angles: number or expression; bare params names allowed ('wall*2').
 P(name=val,...) set (lengths 'x mm'; a bare number is unitless) | P() list
 new(name) = NEW DOCUMENT; body(name) = new Body in the open one, made active (else helpers use the last Body; sk() names it when there are several)
 plane(name, base='XY'|'Body.XY'|datum, offset) | sk(name, on='XY'|'Body.XY'|datum) | rect(sk,w,h,x=0,y=0,at='c'|'bl') | circ(sk,d,x,y)
-slot(sk,length,width,x,y,angle) | poly(sk,[(x,y),...]) | fil(sk,(x,y),r) | half(sk) cuts a sketch symmetric about its H axis to y>=0, in place
+slot(sk,length,width,x,y,angle) | arc_slot(sk,radius,angle,width,x,y,start) curved | poly(sk,[(x,y),...]) | fil(sk,(x,y),r) | half(sk) cuts a sketch symmetric about its H axis to y>=0, in place
 Sketch shapes are fully constrained (DoF 0); names: r1_w, c1_d, s1_l...
-pad(sk,len,side='one'|'two'|'sym',reverse,length2) | pocket(sk,depth='through',reverse,depth2); side='two' needs length2/depth2 (number, expression or 'through')
-revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk,diameter,depth='through') plain; threads/drill point: help('hole')
+pad(sk,len,side='one'|'two'|'sym',reverse,length2) | pocket(sk,depth='through',reverse,depth2); side='two' needs length2/depth2 (number, expression or 'through'); up_to=plane|'Feature.FaceN' instead of len/depth
+revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk|'Feature.EdgeN',diameter,depth='through') plain; threads/drill point/existing holes: help('hole')
 mirror([features]|'Body',plane='XY'|datum) PartDesign::Mirrored (a Body name = its whole shape: model one half) | move(feature, after)
 chamfer(edges,size) | fillet(edges,r): edges of the Tip = 'all' | '|Z' along an axis | '>Z' / '<Z' top / bottom plane | (x,y,z) nearest | 'Feature.EdgeN'; last in the tree
 dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) (sketch: free geometry gN.pos, bad constraints, open ends, overlaps) | tree() | selftest() | reload() alone in a call
