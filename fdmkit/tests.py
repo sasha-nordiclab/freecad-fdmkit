@@ -78,7 +78,14 @@ def selftest():
         ck('pocket_noop', "sk('far', 'top'); circ('far', 3, 60, 0); pocket('far', 2, reverse=True)",
            lambda r: 'changed nothing' in r and len(d.Objects) == n)
         ck('parse_hint', "chk(); ?d", lambda r: r.startswith('ERR parse') and "'?'" in r)
+        vo = _body(d).ViewObject if App.GuiUp else None
+        if vo:      # a red Body with a grey Tip: the pocket must take the Body's red, not that grey
+            vo.ShapeColor = (0.8, 0.1, 0.1)
+            _body(d).Tip.ViewObject.ShapeColor = (0.5, 0.5, 0.5)
         ck('pocket', "pocket('holes')", lambda r: r.startswith('pocket: OK'))
+        if vo:
+            c = tuple(round(x, 2) for x in d.getObject('pocket').ViewObject.ShapeAppearance[0].DiffuseColor[:3])
+            res.append(('look_body', c == (0.8, 0.1, 0.1), f'pocket colour {c}'))
         ck('undo', "undo()", lambda r: d.getObject('pocket') is None)
         ck('dim', "dim('outline', 'r1_w', 'width + 2')", lambda r: 'bb 42.0x' in r)
         ck('chk', "chk()", lambda r: r.startswith('OK'))

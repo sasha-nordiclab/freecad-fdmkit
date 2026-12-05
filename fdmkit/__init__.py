@@ -1316,12 +1316,21 @@ def _shape(sh, v=None):
 
 
 def _inherit_look(f, src):
-    """Give a new Tip feature the look of the feature it replaces: a Body is drawn with its
-    Tip's appearance and Body.newObject() leaves the default grey."""
-    if not App.GuiUp or src is None:
+    """Give a new Tip feature the part's look: a Body is drawn with its Tip's appearance and
+    Body.newObject() leaves the default grey. A coloured Body wins over src (the feature f
+    replaces), else one grey feature made outside fdmkit greys every later one; a Body
+    still at the default look passes on the look of src."""
+    if not App.GuiUp:
         return
     try:
-        a, b = src.ViewObject, f.ViewObject
+        b = f.ViewObject
+        body = f.getParentGeoFeatureGroup()
+        if (body is not None and body.TypeId == 'PartDesign::Body' and body.ViewObject
+                and body.ViewObject.ShapeAppearance[0].DiffuseColor != b.ShapeAppearance[0].DiffuseColor):
+            src = body
+        if src is None:
+            return
+        a = src.ViewObject
         for prop in ('ShapeAppearance', 'Transparency', 'LineColor', 'PointColor'):
             if prop in a.PropertiesList and prop in b.PropertiesList:
                 setattr(b, prop, getattr(a, prop))
