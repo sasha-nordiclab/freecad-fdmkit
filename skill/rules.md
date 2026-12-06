@@ -13,7 +13,7 @@ Rarely used calls are documented in `help('topic')` (starts regions patterns dre
 - Roles: the main session plans, writes the brief and reviews the numbers; one mid-tier subagent (Claude: sonnet) per edit batch runs the calls. Effort medium; high for Assembly joints, cross-document params and check scripts. Never the smallest tier (haiku: results unusable), never a separate read-only inspection agent; a single short read goes from the main session.
 - Brief: document, exact change, acceptance numbers, stop conditions. Point to files and sections instead of retyping them.
 - Read only what the task needs: the AGENTS.md entry of the edited document and the named rules.md section, each once. Trust "Verified state"; re-measure only what the change touches.
-- One `run()` per batch of related edits; `?expr` reads return only the needed numbers; no `tree()` or whole-document dumps unless diagnosing an ERR.
+- One `run()` per batch of related edits; facts about objects come from one `?info('a', 'b', 'Doc#c')` (tree place, volume, box, placement, properties with expressions, sketch dimensions, link joints), not from a chain of `App.getDocument(...)` probes; `?expr` reads return only the needed numbers; no `tree()` or whole-document dumps unless diagnosing an ERR.
 - Between steps a light check of the touched Bodies; the full cold-open, `check()`, `lint()`, `case()` once before the commit.
 - Stop at the first unexpected error and report it; do not explore, do not repeat a failing call more than once.
 - No screenshots or exports unless asked: the user watches the GUI.

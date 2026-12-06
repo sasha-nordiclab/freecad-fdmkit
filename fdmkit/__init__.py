@@ -20,9 +20,9 @@ __all__ = ['new', 'body', 'help', 'P', 'plane', 'midplane', 'sk', 'rect', 'circ'
            'fil', 'half', 'regions', 'remap', 'pad', 'pocket', 'hole', 'revolve', 'groove', 'linear', 'polar', 'circular',
            'path_pattern', 'point_pattern', 'mirror', 'move', 'defeature', 'thickness', 'chamfer', 'fillet',
            'variant', 'export',
-           'dim', 'chk', 'why', 'tree', 'check', 'lint', 'case', 'sel', 'mass', 'reopen',
+           'dim', 'chk', 'why', 'tree', 'info', 'check', 'lint', 'case', 'sel', 'mass', 'reopen',
            'link_array', 'rigid_group', 'snapshot', 'snapshot_restore',
-           'undo', 'save', 'lock', 'errors', 'selftest', 'focus', 'full', 'freeze', 'thaw',
+           'undo', 'save', 'use', 'lock', 'errors', 'selftest', 'focus', 'full', 'freeze', 'thaw',
            'freeze_all', 'thaw_all', 'i10g_video',
            'cnc', 'cnc_show', 'cnc_restore', 'cam_job', 'cam_slot', 'cam_sim', 'cam_del',
            'dim_add', 'dim_layout', 'dim_check']
@@ -1353,6 +1353,35 @@ def _vol(o, sh=None):
     return _fact(o, o.Shape if sh is None else sh, 2, lambda x: x.Volume)
 
 
+# (doc name, a, b) -> [shape a, shape b, placement of b seen from a, common volume]. The boolean
+# is all check() costs (MotorHousing: 5 s for 17 pairs, a 75 link assembly: 68 s for 269) and most
+# pairs are unchanged between two calls: same two TShapes, same relative placement.
+_pairs = {}
+
+
+def _cache_keep():
+    return dict(_facts), dict(_pairs)
+
+
+def _cache_back(keep):
+    """After a rollback: the entries from before the call again, in place of those of the
+    reverted shapes (one entry per object or pair), so the next check() finds the old shapes."""
+    _facts.update(keep[0])
+    _pairs.update(keep[1])
+
+
+def _common_vol(a, sa, b, sb):
+    """Volume of the intersection of the world shapes sa and sb of objects a and b."""
+    key = (a.Document.Name, a.Name, b.Name)
+    rel = sa.Placement.inverse().multiply(sb.Placement)
+    e = _pairs.get(key)
+    if e is None or not (e[0].isPartner(sa) and e[1].isPartner(sb) and e[2].isSame(rel, 1e-9)):
+        if len(_pairs) > 4000:
+            _pairs.clear()
+        e = _pairs[key] = [sa, sb, rel, sa.common(sb).Volume]
+    return e[3]
+
+
 def _shape(sh, v=None):
     bb = _bb(sh)
     return f'V {sh.Volume if v is None else v:.1f} bb {bb.XLength:.1f}x{bb.YLength:.1f}x{bb.ZLength:.1f}'
@@ -2232,7 +2261,7 @@ def check(*bodies):
     for i, (a, sa, ba) in enumerate(ok):
         for b, sb, bb in ok[i + 1:]:
             if ba.intersect(bb):
-                v = sa.common(sb).Volume
+                v = _common_vol(a, sa, b, sb)
                 if v > 1e-5:
                     issues.append(f'{a.Name} x {b.Name} {v:.4g} mm3')
     fs = _fasteners(d)
@@ -2353,7 +2382,8 @@ def lint():
                                    for c in sh.getUsedCells() if sh.getContents(c).startswith('='))
         used += ' ' + ' '.join(sh.getContents(c) for sh in d.Objects if sh.TypeId == 'Spreadsheet::Sheet'
                                for c in sh.getUsedCells() if sh.getContents(c).startswith('='))
-        out += [f'{s.Name}.{a}: unused' for a in _aliases(s) if not re.search(rf'\b{re.escape(a)}\b', used)]
+        words = set(re.findall(r'\w+', used))
+        out += [f'{s.Name}.{a}: unused' for a in _aliases(s) if a not in words]
     return 'lint: ' + ('; '.join(out) if out else 'OK')
 
 
@@ -2371,6 +2401,10 @@ def case(name, value, *bodies):
         unit = getattr(sh.get(alias), 'Unit', None)
         if unit is not None and str(unit) != 'Unit: ()' and getattr(sh.get(alias), 'UserString', ''):
             value = f'{value} {sh.get(alias).UserString.split()[-1]}'
+    # inside run() with nothing pending in this document the trial is reverted by aborting the
+    # transaction: the old shapes come back as they were, without the second recompute
+    revert = _batch['mode'] is not None and not d.HasPendingTransaction and bool(d.getBookedTransactionID())
+    marks, keep = (_marks(d), _cache_keep()) if revert else (None, None)
     pages = [p for p in d.Objects if p.TypeId == 'TechDraw::DrawPage' and p.KeepUpdated]
     for p in pages:
         p.KeepUpdated = False
@@ -2380,11 +2414,18 @@ def case(name, value, *bodies):
         d.recompute()
         r = check(*bodies)
     finally:
-        sh.set(cell, old)
-        sh.recompute()
-        d.recompute()
-        for p in pages:
-            p.KeepUpdated = True
+        if revert:
+            d.abortTransaction()
+            if not _settle(d, marks, False):    # the pages did not update: no view was redrawn
+                d.recompute()
+            _cache_back(keep)
+            _rebook()
+        else:
+            sh.set(cell, old)
+            sh.recompute()
+            d.recompute()
+            for p in pages:
+                p.KeepUpdated = True
     return f'case {name}={value}: ' + r.split(': ', 1)[1]
 
 
@@ -2473,6 +2514,359 @@ def sel():
             if ang < 1e-6 and len(round_) == 2:
                 items.append(f'axes {(xb[0] - xa[0]).cross(xa[1]).Length:.4g} apart')
     return ' | '.join(items)
+
+
+# ---------------------------------------------------------------- info
+def _n(x):
+    """A number as short text: 3 decimals, no trailing zeros, no '-0'."""
+    return (f'{round(float(getattr(x, "Value", x)), 3) + 0.0:.3f}'.rstrip('0').rstrip('.')) or '0'
+
+
+def _pt(v):
+    return '(' + ', '.join(_n(c) for c in v) + ')'
+
+
+def _box(sh):
+    """'x a..b y a..b z a..b' of the exact bounding box."""
+    b = _bb(sh)
+    return f'x {_n(b.XMin)}..{_n(b.XMax)} y {_n(b.YMin)}..{_n(b.YMax)} z {_n(b.ZMin)}..{_n(b.ZMax)}'
+
+
+def _pl(p):
+    """'(x, y, z)' and, when turned, ' rot (axis) deg'."""
+    r = p.Rotation
+    turn = '' if abs(r.Angle) < 1e-9 else f' rot {_pt(r.Axis)} {_n(math.degrees(r.Angle))}°'
+    return _pt(p.Base) + turn
+
+
+def _short(items, cap, every=False):
+    """Items joined by ', ', cut to cap with '+N' unless every."""
+    items = list(items)
+    if every or len(items) <= cap:
+        return ', '.join(items)
+    return ', '.join(items[:cap]) + f', +{len(items) - cap}'
+
+
+def _pv(v, every=False):
+    """A property value as short text; None for what info() does not print."""
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)) or hasattr(v, 'Unit'):
+        return _n(v)
+    if isinstance(v, str):
+        return v if len(v) <= 40 else v[:37] + '...'
+    if isinstance(v, App.Vector):
+        return _pt(v)
+    if isinstance(v, App.Placement):
+        return _pl(v)
+    if hasattr(v, 'Name') and hasattr(v, 'TypeId'):
+        return v.Name
+    if isinstance(v, tuple) and len(v) == 2 and hasattr(v[0], 'Name'):      # LinkSub
+        subs = [v[1]] if isinstance(v[1], str) else [x for x in (v[1] or []) if x]
+        return v[0].Name + (f'[{_short(subs, 4, every)}]' if subs else '')
+    if isinstance(v, (list, tuple)) and v and all(_pv(x) is not None for x in v[:3]):
+        return '[' + _short((str(_pv(x, every)) for x in v), 6, every) + ']'
+    return None
+
+
+_INFO_SKIP = {'Label', 'Label2', 'Visibility', 'Placement', 'Shape', 'ExpressionEngine', 'Proxy', 'Group', 'Tip',
+              'Origin', 'BaseFeature', '_Body', 'AddSubShape', 'SuppressedShape', 'Geometry', 'Constraints',
+              'ExternalGeometry', 'ExternalGeo', 'InternalShape', 'FullyConstrained', 'ElementMapVersion',
+              'AttachmentSupport', 'MapMode', 'AttachmentOffset', 'MapReversed', 'MapPathParameter', 'AttacherEngine',
+              'LinkedObject', 'LinkPlacement', 'LinkTransform', 'cells', 'Material', 'ShapeMaterial',
+              'Refine', 'AllowCompound', 'AllowMultiFace', 'AlongSketchNormal', 'Color', 'Uid', 'ShowElement'}
+
+
+def _props(o, every=False):
+    """['Length=10 (params.h)', ...]: the properties that say how o is made, a default-looking
+    value (False, 0, empty, the first enum entry) left out; bound expressions in brackets."""
+    expr = {k.lstrip('.'): e for k, e in getattr(o, 'ExpressionEngine', [])}
+    first = lambda p: p in o.PropertiesList and getattr(o, p) == (o.getEnumerationsOfProperty(p) or [None])[0]
+    idle = set()        # values FreeCAD keeps but does not use in this mode
+    idle |= {'Length2', 'Type2', 'TaperAngle2', 'Offset2', 'UpToFace2', 'UpToShape2'} if first('SideType') else set()
+    idle |= {'Size2'} if first('ChamferType') else set()
+    idle |= {'Direction'} if not getattr(o, 'UseCustomVector', False) else set()
+    out = []
+    for p in o.PropertiesList:
+        if p in _INFO_SKIP or p.startswith('_') or (p in idle and p not in expr):
+            continue
+        try:
+            if 'Hidden' in o.getPropertyStatus(p) and p not in expr:
+                continue
+            v = getattr(o, p)
+            enum = o.getEnumerationsOfProperty(p)
+        except Exception:
+            continue
+        if p not in expr:
+            if v is None or v is False or (isinstance(v, (list, tuple, str)) and not v):
+                continue
+            if (isinstance(v, (int, float)) or hasattr(v, 'Unit')) and not isinstance(v, bool) \
+                    and abs(float(getattr(v, 'Value', v))) < 1e-12:
+                continue
+            if enum and v == enum[0]:
+                continue
+            if (isinstance(v, App.Vector) and v.Length < 1e-12) or (isinstance(v, App.Placement) and v.isIdentity()):
+                continue
+            if p.startswith('Scale') and v in (1, V(1, 1, 1)):
+                continue
+        t = _pv(v, every)
+        if t is None:
+            continue
+        out.append(f'{p}={t}' + (f' ({expr.pop(p)})' if p in expr else ''))
+        expr.pop(p, None)
+    out += [f'{k}=({e})' for k, e in expr.items() if not k.startswith('Constraints.')]
+    return out
+
+
+def _geo(g):
+    t = type(g).__name__
+    xy = lambda v: f'({_n(v.x)}, {_n(v.y)})'
+    if t == 'LineSegment':
+        return f'line {xy(g.StartPoint)}-{xy(g.EndPoint)}'
+    if t == 'Circle':
+        return f'circle {xy(g.Center)} r{_n(g.Radius)}'
+    if t == 'ArcOfCircle':
+        return (f'arc {xy(g.Center)} r{_n(g.Radius)} '
+                f'{_n(math.degrees(g.FirstParameter))}..{_n(math.degrees(g.LastParameter))}°')
+    if t == 'Point':
+        return f'point ({_n(g.X)}, {_n(g.Y)})'
+    return t
+
+
+_DIMS = ('Distance', 'DistanceX', 'DistanceY', 'Radius', 'Diameter', 'Angle')
+
+
+def _info_sketch(s, every):
+    out = []
+    sup = s.AttachmentSupport
+    if sup:
+        out.append('on ' + ', '.join(o.Name + ('.' + '+'.join(x for x in subs if x) if any(subs) else '')
+                                     for o, subs in sup) + f' {s.MapMode}'
+                   + ('' if s.AttachmentOffset.isIdentity() else f' offset {_pl(s.AttachmentOffset)}'))
+    else:
+        out.append('no support')
+    g = s.getGlobalPlacement()
+    out.append(f'origin {_pt(g.Base)} normal {_pt(g.Rotation.multVec(V(0, 0, 1)))}')
+    constr = [i for i in range(s.GeometryCount) if s.getConstruction(i)]
+    out.append(f'geo {s.GeometryCount}' + (f' ({len(constr)} construction)' if constr else '')
+               + (f', ext {len(s.ExternalGeo) - 2}' if len(getattr(s, 'ExternalGeo', ())) > 2 else '')
+               + f', constraints {s.ConstraintCount}, DoF {s.DoF}')
+    expr = {k: e for k, e in s.ExpressionEngine}
+    dims = []
+    for i, c in enumerate(s.Constraints):
+        if c.Type in _DIMS and (c.Name or c.Driving):
+            val = math.degrees(c.Value) if c.Type == 'Angle' else c.Value
+            e = expr.get(f'Constraints.{c.Name}') or expr.get(f'.Constraints.{c.Name}') or expr.get(f'Constraints[{i}]')
+            dims.append(f'{c.Name or "c%d" % i}={_n(val)}' + (f' ({e})' if e else '') + ('' if c.Driving else ' ref'))
+    if dims:
+        out.append('dims: ' + _short(dims, 16, every))
+    geo = [f'g{i} {_geo(x)}' + ('*' if i in constr else '') for i, x in enumerate(s.Geometry)]
+    geo.sort(key=lambda x: x.endswith('*'))     # the profile first, construction ('*') after it
+    if geo:
+        out.append('geometry: ' + _short(geo, 12, every))
+    users = [f'{o.Name}' + (f'[{_short([x for x in pr[1] if x], 3, every)}]' if any(pr[1]) else '')
+             for o, pr in ((o, getattr(o, 'Profile', None)) for o in s.InList) if pr and pr[0] == s]
+    if users:
+        out.append('profile of: ' + _short(users, 6, every))
+    return out
+
+
+def _joints_of(o):
+    """Assembly joints that reference object o, as 'Type Name'."""
+    out = []
+    for j in o.Document.Objects:
+        for n in ('Reference1', 'Reference2'):
+            ref = getattr(j, n, None)
+            if ref and ref[0] is not None and (ref[0] == o or any(str(x).split('.')[0] == o.Name for x in ref[1] or ())):
+                out.append(f'{getattr(j, "JointType", "joint")} {j.Name}')
+                break
+    return out
+
+
+def _info_faces(o, kind, every):
+    """Faces of one kind with their index: cylinders by diameter and axis, planes by normal.
+    'cyl 3.4' keeps one diameter, 'plane Z' the planes across one axis."""
+    kind, _, only = kind.partition(' ')
+    sh = o.Shape
+    name = lambda v: next((s + a for a, u in zip('XYZ', (V(1, 0, 0), V(0, 1, 0), V(0, 0, 1)))
+                           for s, k in (('+', 1), ('-', -1)) if (v - u * k).Length < 1e-6), _pt(v))
+    groups = {}
+    for i, f in enumerate(sh.Faces, 1):
+        s = f.Surface
+        if kind.startswith('cyl') and s.TypeId == 'Part::GeomCylinder':
+            if only and abs(2 * s.Radius - float(only)) > 0.01:
+                continue
+            ax = V(s.Axis)
+            if next((c for c in (ax.z, ax.y, ax.x) if abs(c) > 1e-9), 1) < 0:
+                ax = ax * -1                 # one direction per axis line
+            b = _bb(f)
+            along = max(range(3), key=lambda k: abs(ax[k]))
+            lo, hi = ((b.XMin, b.XMax), (b.YMin, b.YMax), (b.ZMin, b.ZMax))[along]
+            groups.setdefault((2 * s.Radius, f'Ø{_n(2 * s.Radius)} {name(ax).lstrip("+")}'), []).append(
+                f'Face{i} {_pt(s.Center)} {"xyz"[along]} {_n(lo)}..{_n(hi)}')
+        elif kind.startswith('plan') and s.TypeId == 'Part::GeomPlane':
+            nrm = f.normalAt(0, 0)
+            if only and name(nrm).lstrip('+-') != only.upper():
+                continue
+            groups.setdefault((0, name(nrm)), []).append(f'Face{i} at {_n(f.Vertexes[0].Point.dot(nrm))} A{_n(f.Area)}')
+    if not groups:
+        return [f'no {kind} {only} faces'.replace('  ', ' ')]
+    return [f'{k[1]} x{len(v)}: ' + _short(v, 8, every) for k, v in sorted(groups.items())]
+
+
+def _lookup(x):
+    """(object, 'Face3' or '') for 'Name', a Label, 'Doc#Name', 'Name.Face3': the active
+    document first, then the one other open document that has it."""
+    if not isinstance(x, str):
+        return x, ''
+    docname, _, name = x.rpartition('#')
+    m = _SUB.fullmatch(name)
+    name, sub = (m[1], m[2]) if m else (name, '')
+    if docname and docname not in App.listDocuments():
+        raise FdmkitError(f'info: no open document {docname}; open: {", ".join(App.listDocuments())}')
+    docs = [App.getDocument(docname)] if docname else [_doc()] + [d for d in App.listDocuments().values() if d != _doc()]
+    hits = [o for o in (d.getObject(name) or next(iter(d.getObjectsByLabel(name)), None) for d in docs) if o is not None]
+    if not hits:
+        near = _near(name, [o.Name for o in docs[0].Objects], parts=len(name) > 3)
+        raise FdmkitError(f'info: {name} not found in {docs[0].Name}' + (f'; did you mean {", ".join(near)}' if near else ''))
+    if hits[0].Document != docs[0] and len(hits) > 1:
+        raise FdmkitError(f'info: {name} is in {", ".join(o.Document.Name for o in hits)}; write Doc#{name}')
+    return hits[0], sub
+
+
+def _info_doc(d):
+    out = [f'{d.Name}: {os.path.basename(d.FileName) or "no file"}, {len(d.Objects)} objects']
+    bodies = _bodies(d)
+    if bodies:
+        out.append('bodies: ' + _short((f'{b.Name} ({len(b.Group)}) ' + ('no shape' if b.Shape.isNull() else _shape(b.Shape, _vol(b)))
+                                        for b in bodies), 12))
+    s = _sheet(False, d)
+    count = {}
+    for o in d.Objects:
+        count[o.TypeId] = count.get(o.TypeId, 0) + 1
+    parts = [f'{s.Name} {len(_aliases(s))} aliases'] if s else []
+    parts += [f'{n} {label}' for t, label in (('Sketcher::SketchObject', 'sketches'), ('App::Link', 'links'),
+                                              ('Assembly::AssemblyObject', 'assemblies'), ('TechDraw::DrawPage', 'pages'))
+              for n in [count.get(t, 0)] if n]
+    fs = _fasteners(d)
+    parts += [f'{len(fs)} fasteners'] if fs else []
+    out.append(', '.join(parts))
+    free = [o.Name for o in d.Objects if o.TypeId == 'Sketcher::SketchObject' and o.DoF]
+    bad = [o.Name for o in d.Objects if _bad(o)]
+    touched = sum(1 for o in d.Objects if 'Touched' in o.State)
+    out += [f'DoF>0: {_short(free, 8)}'] if free else []
+    out += [f'in error: {_short(bad, 8)}'] if bad else []
+    out += [f'{touched} touched (recompute pending)'] if touched else []
+    out += [f'focus {", ".join(_focus[d.Name])}'] if _focus.get(d.Name) else []
+    deps = [x.Name for x in d.getDependentDocuments() if x != d]
+    out += ['links to: ' + ', '.join(deps)] if deps else []
+    other = [n for n in App.listDocuments() if n != d.Name and n not in deps]
+    out += ['other open: ' + ', '.join(other)] if other else []
+    return ' | '.join(x for x in out if x)
+
+
+def _info_one(o, sub, faces, every):
+    here = o.Document != _doc()
+    head = f'{o.Document.Name + "#" if here else ""}{o.Name}' + (f" '{o.Label}'" if o.Label != o.Name else '')
+    if sub:
+        sh = o.Shape.getElement(sub)
+        out = [f'{head}.{sub} {_describe(sh)}', _box(sh)]
+        if sh.ShapeType == 'Face':
+            out.append(f'A {_n(sh.Area)}, {len(sh.Edges)} edges')
+            ax = _axis(sh)
+            out += [f'{"normal" if sh.Surface.TypeId == "Part::GeomPlane" else "axis"} {_pt(ax[1])} through {_pt(ax[0])}'] if ax else []
+        elif sh.ShapeType == 'Edge':
+            out.append(f'L {_n(sh.Length)} {_pt(sh.Vertexes[0].Point)}-{_pt(sh.Vertexes[-1].Point)}')
+        return ' | '.join(out)
+    kind = o.TypeId.split('::')[1]
+    proxy = type(getattr(o, 'Proxy', None)).__name__
+    out = [f'{head} {kind}' + (f' ({proxy})' if proxy not in ('NoneType', 'object') else '')]
+    body = o.getParentGeoFeatureGroup()
+    holders = [p for p in o.InList if o in getattr(p, 'Group', ())]
+    # an Assembly lists the members of its folders too: name the innermost container
+    grp = next((p for p in holders if not any(q in getattr(p, 'Group', ()) for q in holders if q != p)), None)
+    if body is not None and body.TypeId == 'PartDesign::Body':
+        g = body.Group
+        i = g.index(o) if o in g else -1
+        where = f'in {body.Name} #{i + 1}/{len(g)}' if i >= 0 else f'in {body.Name}'
+        where += (f' after {g[i - 1].Name}' if i > 0 else '') + (f' before {g[i + 1].Name}' if 0 <= i < len(g) - 1 else '')
+        out.append(where + (' TIP' if body.Tip == o else ''))
+    elif grp is not None:
+        out.append(f'in {grp.Name}')
+    flags = [x for x in o.State if x in ('Touched', 'Invalid', 'Error')]
+    flags += [o.getStatusString()] if _bad(o) else []
+    flags += ['frozen'] if _is_frozen(o) else []
+    flags += ['suppressed'] if getattr(o, 'Suppressed', False) else []
+    vo = getattr(o, 'ViewObject', None)
+    member = body is not None and body.TypeId == 'PartDesign::Body'     # only the Tip of a Body shows anyway
+    flags += ['hidden'] if vo is not None and not vo.Visibility and not member and hasattr(o, 'Shape') else []
+    out += [', '.join(dict.fromkeys(flags))] if flags else []
+    if o.TypeId == 'PartDesign::Body':
+        out.append(f'tip {o.Tip.Name if o.Tip else None}, {len(o.Group)} in tree')
+    lk = getattr(o, 'LinkedObject', None) if o.TypeId == 'App::Link' else None
+    if lk is not None:
+        out.append(f'-> {lk.Document.Name + "#" if lk.Document != o.Document else ""}{lk.Name}')
+    sh = getattr(o, 'Shape', None)
+    if sh is not None and not sh.isNull() and o.TypeId != 'Sketcher::SketchObject' and not o.TypeId.startswith('App::Origin') \
+            and o.TypeId not in ('App::Plane', 'App::Line', 'App::Point'):
+        w = _world_shape(o)
+        n = len(sh.Solids)
+        text = f'V {_n(sh.Volume)}' if n else f'A {_n(sh.Area)}' if sh.Faces else f'L {_n(sh.Length)}'
+        base = getattr(o, 'BaseFeature', None)
+        if n and base is not None and o.TypeId.startswith('PartDesign::') and not base.Shape.isNull():
+            text += f' (dV {_n(sh.Volume - base.Shape.Volume)})'
+        out.append(text + f' bb {_box(w)}' + (f', {n} solids' if n != 1 and n else ''))
+        tool = getattr(o, 'AddSubShape', None)
+        if tool is not None and not tool.isNull() and body is not None:
+            t = Part.Shape(tool)        # stored in the feature's own frame
+            t.Placement = _frame(o).multiply(o.Placement).multiply(t.Placement)
+            out.append(f'tool bb {_box(t)}')
+    if hasattr(o, 'Placement') and not (member and o.TypeId.startswith('PartDesign::')) \
+            and o.TypeId != 'Sketcher::SketchObject':
+        f = _frame(o)
+        if not o.Placement.isIdentity() or not f.isIdentity():
+            out.append(f'at {_pl(o.Placement)}' + ('' if f.isIdentity() else f', in the document {_pl(f.multiply(o.Placement))}'))
+    if o.TypeId == 'Sketcher::SketchObject':
+        out += _info_sketch(o, every)
+    elif o.TypeId == 'Spreadsheet::Sheet':
+        out.append(f'{len(_aliases(o))} aliases, P() lists them')
+    else:
+        sup = getattr(o, 'AttachmentSupport', None)
+        if sup:
+            out.append('on ' + ', '.join(x.Name + ('.' + '+'.join(s for s in subs if s) if any(subs) else '') for x, subs in sup)
+                       + f' {o.MapMode}' + ('' if o.AttachmentOffset.isIdentity() else f' offset {_pl(o.AttachmentOffset)}'))
+        props = _props(o, every)
+        out += [_short(props, 14, every)] if props else []
+    joints = _joints_of(o) if o.TypeId in ('App::Link', 'PartDesign::Body', 'Part::FeaturePython', 'Part::Feature') else []
+    out += ['joints: ' + _short(joints, 6, every)] if joints else []
+    if o.TypeId not in ('Sketcher::SketchObject', 'Spreadsheet::Sheet'):
+        users = [x.Name for x in o.InList if x not in (body, grp) and o not in getattr(x, 'Group', ())
+                 and not x.TypeId.startswith('App::Origin') and not any(j.endswith(' ' + x.Name) for j in joints)]
+        out += ['used by: ' + _short(dict.fromkeys(users), 8, every)] if users else []
+    if faces:
+        if sh is None or sh.isNull():
+            raise FdmkitError(f'info: {o.Name} has no shape to list faces of')
+        out += _info_faces(o, faces, every)
+    return ' | '.join(out)
+
+
+def info(*names, faces=None, every=False):
+    """What reads usually ask, in one line per object and without changing anything.
+    info() = the active document: Bodies with volume and size, counts, sketches not at DoF 0,
+    objects in error, pending recompute, linked and other open documents.
+    info('Box', 'pad', 's_out', 'BoxLink', 'Other#Lid') = type and place in the tree, state,
+    volume (dV = what the feature added), bounding box in the document frame, the cut or added
+    tool's box, placement, attachment, the non-default properties with their expressions, a
+    sketch's support, dimensions and geometry, a link's source and joints, who uses it.
+    info('pad.Face6') = one face or edge. faces='cyl'|'plane' lists the object's cylinders (by
+    diameter and axis) or planes (by normal) with their FaceN, in the object's own frame;
+    'cyl 3.4' = that diameter only, 'plane Z' = the planes across Z.
+    Long lists are cut ('+N'); every=True prints them whole."""
+    if faces is not None and not str(faces).startswith(('cyl', 'plan')):
+        raise FdmkitError("info: faces='cyl' or 'plane'")
+    if not names:
+        return _info_doc(_doc())
+    return ' || '.join(_info_one(*_lookup(x), faces, every) for x in names)
 
 
 def _density(o):
@@ -2699,6 +3093,80 @@ def _rc(d):
         d.recompute()
     else:
         d.recompute(objs)
+
+
+def _marks(d):
+    """(names of the Touched objects, names of the objects in error) of a document."""
+    t, b = set(), set()
+    for o in d.Objects:
+        s = o.State
+        if 'Touched' in s:
+            t.add(o.Name)
+        if 'Invalid' in s or 'Error' in s:
+            b.add(o.Name)
+    return t, b
+
+
+# Objects that are whole again once their properties are back. Anything else (TechDraw views keep
+# their drawing outside the properties, CAM, FEM, Mesh) is left Touched for a recompute.
+_SETTLE = ('PartDesign::', 'Part::', 'Sketcher::', 'Spreadsheet::', 'App::', 'Assembly::')
+
+
+def _settle(d, marks, changed=True):
+    """Clear the recompute debt of a rollback; marks = _marks(d) from before the reverted edits.
+    abortTransaction()/undo() put every property back, shapes included, but leave each restored
+    object Touched, so the next recompute would rebuild them all (MotorHousing: 54 s, this
+    way 0.2 s). A restored sheet is re-evaluated alone (its cells stay dirty inside the
+    PropertySheet and a dirty sheet enforces every user of its aliases), an object whose error
+    of the reverted state stuck (no property holds it) is re-run alone, a restored sketch is
+    solved (DoF is solver state), the rest is purged. What was Touched or in error before
+    stays so, also where a recompute inside the call had cleared it. False if something is
+    left for a recompute."""
+    t0, b0 = marks
+    objs = d.Objects
+    try:
+        for o in objs:
+            if o.TypeId == 'Spreadsheet::Sheet' and o.Name not in t0 and 'Touched' in o.State:
+                o.recompute()
+        for o in objs:
+            if o.Name not in b0 and _bad(o) and not _is_frozen(o):
+                o.recompute()
+    except Exception:
+        pass        # whatever stays Touched or in error goes to the caller's recompute
+    clean = True
+    for o in objs:
+        s = o.State
+        bad = 'Invalid' in s or 'Error' in s
+        if o.Name in t0 or (o.Name in b0 and not bad):
+            if 'Touched' not in s:
+                o.touch()
+            continue
+        if changed and o.TypeId.startswith('TechDraw::DrawView'):
+            o.touch()       # redrawn in the reverted state without any property of its own changing
+            clean = False
+        elif 'Touched' in s:
+            if (bad and o.Name not in b0) or not o.TypeId.startswith(_SETTLE):
+                clean = False
+                continue
+            if o.TypeId == 'Sketcher::SketchObject':
+                try:
+                    o.solve()
+                except Exception:
+                    clean = False
+                    continue
+            o.purgeTouched()
+    return clean
+
+
+def _rebook():
+    """Book the batch's transaction again in the documents that have none (after an abort or a
+    commit inside the call), so that later steps stay covered by the rollback and by '?'."""
+    name = _batch['name']
+    if name is None:
+        return
+    for x in App.listDocuments().values():
+        if not x.HasPendingTransaction and not x.getBookedTransactionID():
+            x.openTransaction(name)
 
 
 def _scope(d):
@@ -2976,7 +3444,7 @@ def errors(keep=False):
 
 
 # ---------------------------------------------------------------- save
-_batch = {'mode': None}     # 'write' | 'read' while run() executes a batch
+_batch = {'mode': None, 'name': None, 'ns': None}   # 'write' | 'read' and the transaction name while run() executes a batch
 _save_after = []            # names of the documents save() asked for in the running batch
 
 
@@ -3210,8 +3678,144 @@ def _autosave(d):
     _dirty.discard(d.Name)
 
 
-def _ns():
-    """Namespace of run(): the fdmkit calls plus App, Part and, with a GUI, Gui."""
+# ---------------------------------------------------------------- project scripts
+# Names do not survive a call, so a project's check script was read again in every call that
+# needed it (845 of 11 873 calls, 130 characters each, NameErrors when it was left out).
+# use() registers a script for the folder of the active document; its names then join the
+# namespace of every call made with a document of that folder (or below) active.
+_script_cache = {}      # path -> ((mtime, size), names, error); reload() empties it: the kit names are new
+_script_notes = []      # load errors of the running call, appended to its result
+
+
+def _script_reg():
+    """{folder: [script paths]} from the preferences."""
+    import json
+    try:
+        reg = json.loads(App.ParamGet(_PREF).GetString('Scripts', '') or '{}')
+        return reg if isinstance(reg, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _script_set(folder, paths):
+    import json
+    reg = _script_reg()
+    if paths:
+        reg[folder] = paths
+    else:
+        reg.pop(folder, None)
+    App.ParamGet(_PREF).SetString('Scripts', json.dumps(reg))
+
+
+def _script_folder(d):
+    return os.path.dirname(os.path.realpath(d.FileName)) if d is not None and _alive(d) and d.FileName else None
+
+
+def _script_here():
+    """Folder whose scripts apply now: the active document's; with no saved document active,
+    the only folder that has scripts (the first call of a session comes before a document)."""
+    folder = _script_folder(App.ActiveDocument)
+    if folder is None:
+        reg = _script_reg()
+        folder = next(iter(reg)) if len(reg) == 1 else None
+    return folder
+
+
+def _script_paths(folder):
+    """Scripts registered for a folder and the folders above it, outermost first."""
+    reg = _script_reg() if folder else {}
+    out = []
+    while reg and folder:
+        out = reg.get(folder, []) + out
+        up = os.path.dirname(folder)
+        folder = None if up == folder else up
+    return out
+
+
+def _script_load(path, base):
+    """(names the script defines, error text). The script runs once per change of the file, in
+    a namespace that starts as the kit's; kit names stay the kit's in run()."""
+    name = os.path.basename(path)
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        return {}, f'{name}: {e.strerror}'
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _script_cache.get(path)
+    if hit is None or hit[0] != key:
+        g = dict(base)
+        g.update(__file__=path, __name__=os.path.splitext(name)[0])
+        try:
+            with open(path, encoding='utf-8') as f:
+                exec(compile(f.read(), path, 'exec'), g)
+            names = {k: v for k, v in g.items() if not k.startswith('__') and k not in base}
+            names['__kit__'] = sorted(k for k, v in base.items() if g.get(k) is not v)      # redefined: not exported
+            hit = (key, names, '')
+        except Exception as e:
+            tb = e.__traceback__
+            while tb is not None and tb.tb_next is not None:
+                tb = tb.tb_next
+            line = getattr(e, 'lineno', None) or (tb.tb_lineno if tb is not None else '?')
+            hit = (key, {}, f'{name}:{line} {type(e).__name__}: {e}')
+        _script_cache[path] = hit
+    return hit[1], hit[2]
+
+
+def use(*paths):
+    """use('check.py') - keep a project script in the namespace of every call: registered once
+    for the folder of the active document (and the folders below it), remembered across FreeCAD
+    restarts, read again by itself when the file changes. The script starts with the kit's
+    names (App, Part, P, check, ...); a name it shares with the kit stays the kit's in run().
+    A path is absolute or relative to the document's folder; with no saved document active an
+    absolute path is kept for the script's own folder, and the scripts of the only folder that
+    has any stay in the namespace. use() lists what is active, use(None)
+    drops this folder's scripts. A script that fails to load does not stop a call: the result
+    ends with ' | script name.py:line Error'."""
+    folder = _script_folder(App.ActiveDocument)
+    if folder is None and paths and paths[0] is not None and os.path.isabs(str(paths[0])):
+        folder = os.path.dirname(os.path.realpath(str(paths[0])))
+    folder = folder or _script_here()
+    if folder is None:
+        raise FdmkitError('use: no saved document is active; give the absolute path of a script '
+                          '(it is kept for its own folder)' + _script_idle())
+    base = _ns_kit()
+    if paths == (None,):
+        _script_set(folder, None)
+    elif paths:
+        cur = _script_reg().get(folder, [])
+        for x in paths:
+            path = os.path.realpath(x if os.path.isabs(str(x)) else os.path.join(folder, str(x)))
+            if not path.endswith('.py') or not os.path.isfile(path):
+                raise FdmkitError(f'use: no script {path}')
+            names, err = _script_load(path, base)
+            if err:
+                raise FdmkitError(f'use: {err}')
+            cur += [path] if path not in cur else []
+            if _batch['ns'] is not None:        # usable in the rest of this call already
+                _batch['ns'].update({k: v for k, v in names.items() if k not in _batch['ns'] and k != '__kit__'})
+        _script_set(folder, cur)
+    out = []
+    for path in _script_paths(folder):
+        names, err = _script_load(path, base)
+        own = os.path.splitext(os.path.basename(path))[0]      # its own functions, not what it imports
+        calls = [k for k, v in names.items() if callable(v) and not k.startswith('_')
+                 and getattr(v, '__module__', None) == own and not isinstance(v, type)]
+        kept = names.get('__kit__')
+        out.append(f'{os.path.basename(path)}: ' + (err or _short(calls, 12) or 'no functions')
+                   + (f' (the kit keeps its own {", ".join(kept)})' if kept else ''))
+    return 'use: ' + ('; '.join(out) if out else f'no scripts for {folder}')
+
+
+def _script_idle():
+    """Why registered scripts are not in this call's namespace ('' when they are, or none exist)."""
+    reg = _script_reg()
+    if not reg or _script_paths(_script_here()):
+        return ''
+    return ('; scripts kept with use() load with a document of their folder active: '
+            + ', '.join(sorted(os.path.basename(f) for f in reg)))
+
+
+def _ns_kit():
     ns = {k: globals()[k] for k in __all__}
     ns['App'] = App
     ns['Part'] = Part
@@ -3220,6 +3824,23 @@ def _ns():
         ns['Gui'] = Gui
     except ImportError:
         pass
+    return ns
+
+
+def _ns():
+    """Namespace of run(): the fdmkit calls, App, Part and, with a GUI, Gui, plus the names of
+    the project scripts kept with use() for the folder of the active document."""
+    ns = _ns_kit()
+    base = dict(ns)
+    try:
+        for path in _script_paths(_script_here()):
+            names, err = _script_load(path, base)
+            ns.update({k: v for k, v in names.items() if k not in ns and k != '__kit__'})
+            if err:
+                _script_notes.append(err)
+    except Exception as e:      # a broken registry must not stop the call
+        _script_notes.append(f'{type(e).__name__}: {e}')
+    _batch['ns'] = ns
     return ns
 
 
@@ -3243,11 +3864,14 @@ def run(expr):
         # the Report view gets messages from Qt's event loop, so an error of the previous call often
         # arrives only now: count everything new since the last call
         n = len(_report_scan())
+        del _script_notes[:]
         r = _run(expr)
         n += len(_report_scan())
+        r += ''.join(f' | script {x}' for x in dict.fromkeys(_script_notes))
         return r + (f' | FreeCAD report: {n} new error{"s" * (n > 1)} since the last call, errors() lists them'
                     if n else '')
     finally:
+        _batch['ns'] = None
         _lock_arm()
 
 
@@ -3263,11 +3887,13 @@ def _run(expr):
     # FreeCAD records edits per document: book a transaction in every open one, so that a
     # rollback (and '?') also covers documents reached by App.getDocument()/setActiveDocument
     docs = list(App.listDocuments().values())
+    marks = {x.Name: _marks(x) for x in docs}      # for _settle() after a rollback
+    keep = _cache_keep()
     del _save_after[:]
     if expr.startswith('?'):
         for x in docs:      # a read must not change the model: whatever it wrote is aborted below
             x.openTransaction('?read')
-        _batch['mode'] = 'read'
+        _batch.update(mode='read', name='?read')
         try:
             ns = _ns()
             mod = ast.parse(expr[1:].strip())
@@ -3276,12 +3902,18 @@ def _run(expr):
             r = eval(compile(ast.Expression(last.value), '<fdmkit?>', 'eval'), ns) if last else None
             return 'OK' if r is None else _line(str(r))
         except Exception as e:
-            return _line(f'ERR read: {type(e).__name__}: {e}')
+            return _line(f'ERR read: {type(e).__name__}: {e}{_hint(e)}')
         finally:
-            _batch['mode'] = None
+            _batch.update(mode=None, name=None)
+            tried = False
             for x in docs:
                 if _alive(x):
+                    ch = x.HasPendingTransaction
+                    tried = tried or ch
                     x.abortTransaction()
+                    _settle(x, marks[x.Name], ch)      # no recompute debt from what the read tried
+            if tried:
+                _cache_back(keep)
     d = App.ActiveDocument
     if re.fullmatch(r'\s*undo\s*\(\s*\)\s*', expr):      # undo() runs outside any transaction
         d, docs = None, []
@@ -3295,7 +3927,7 @@ def _run(expr):
     def changed():
         return [x for x in docs if _alive(x) and (x.HasPendingTransaction or list(x.UndoNames) != undo0[x.Name])]
     out, step = [], 0
-    _batch['mode'] = 'write'
+    _batch.update(mode='write', name=name)
     try:
         ns = _ns()
         for step, node in enumerate(ast.parse(expr).body, 1):
@@ -3348,19 +3980,91 @@ def _run(expr):
             x.abortTransaction()
             for _ in range(_undo_added(x, undo0[x.Name])):      # steps committed inside the batch
                 x.undo()
-        # recompute only after every document is reverted, sources before their dependents
-        for x in sorted((x for x in live if x in ch or x == d), key=lambda x: len(x.getDependentDocuments())):
-            _rc(x)
-            _rolled_back[x.Name] = True
-        msg = str(e) if isinstance(e, FdmkitError) else f'{type(e).__name__}: {e}'
+        # only after every document is reverted, sources before their dependents: the properties
+        # are back, so a recompute is needed only for what _settle() leaves Touched
+        for x in sorted(live, key=lambda x: len(x.getDependentDocuments())):
+            if not _settle(x, marks[x.Name], x in ch):
+                _rc(x)
+            if x in ch or x == d:
+                _rolled_back[x.Name] = True
+        _cache_back(keep)
+        msg = str(e) if isinstance(e, FdmkitError) else f'{type(e).__name__}: {e}{_hint(e)}'
         if whole:
             tail = ' (batch rolled back)' if step > 1 else ''
         else:   # reopen()/new()/closeDocument inside the batch: a closed or new document is not rolled back
             tail = ' (a document was opened or closed during the call: earlier steps may NOT be rolled back)'
         return _line(f'ERR step {step}: {msg}' + tail)
     finally:
-        _batch['mode'] = None
+        _batch.update(mode=None, name=None)
         del _save_after[:]
+
+
+# Wrong guesses that fill mcp.log (a tenth of all calls failed, a third of those on a name).
+# Attribute hints come from the object itself, so they follow the FreeCAD version; the texts
+# below were checked on 27.1.
+_NONE_VIEW = ('ActiveView', 'setActiveObject', 'getActiveObject', 'viewAxonometric', 'viewIsometric', 'fitAll',
+              'saveImage', 'getCameraNode', 'getCamera', 'setCamera')
+_ATTR_HINTS = {
+    'getGlobalPlacement': "a Link or group has none: its Placement is relative to its container",
+}
+_MSG_HINTS = (
+    ('This object is immutable', 'o.Shape is read-only: change a copy, Part.Shape(o.Shape)'),
+    ('NULL shape', 'a Shape is null (no geometry, or the object is in error): test sh.isNull() first'),
+    ('Unit mismatch', "a Quantity met a plain number: q.Value in Python, a unit in an expression ('h + 2 mm')"),
+    ('Invalid cell address or property', 'sheet.get() of an empty cell or an unknown alias: '
+                                         'sheet.getContents(cell) reads any cell, P() lists the aliases'),
+)
+
+
+def _near(name, names, cut=0.6, parts=True):
+    """Up to three of names nearest to a wrong name: same letters in another case, the wrong
+    name inside a longer one ('Support' in 'AttachmentSupport'), similar spelling, then a
+    name inside the wrong one."""
+    import difflib
+    low = name.lower()
+    names = [x for x in names if not x.startswith('__')]
+    out = [x for x in names if x.lower() == low]
+    if parts:
+        out += sorted((x for x in names if low in x.lower()), key=len)
+    out += difflib.get_close_matches(name, names, 3, cut)
+    if parts:
+        out += sorted((x for x in names if len(x) > 4 and x.lower() in low), key=len)
+    return list(dict.fromkeys(x for x in out if x != name))[:3]
+
+
+def _hint_text(e):
+    text = str(e)
+    name = getattr(e, 'name', None)
+    if isinstance(e, AttributeError) and isinstance(name, str):
+        if "'NoneType' object" in text:
+            if name in _NONE_VIEW:
+                return ("no 3D view is in front (Gui.ActiveDocument.ActiveView is None); kit features find "
+                        "their Body by the sketch or feature name, sk()/plane() take 'Body.XY'")
+            return ('a lookup gave None: getObject(name) of a name that is not in that document '
+                    '(the Name, not the Label), or no view or selection')
+        near = _near(name, dir(e.obj)) if e.obj is not None else []
+        return '; '.join(x for x in (_ATTR_HINTS.get(name), near and 'did you mean ' + ', '.join(near)) if x)
+    if isinstance(e, NameError) and isinstance(name, str):
+        g = globals().get(name)
+        if type(g).__name__ == 'module':
+            return f'import {g.__name__}' + (f' as {name}' if g.__name__ != name else '') + ' in the same call'
+        if name in globals():
+            return f'a private fdmkit name: import fdmkit; fdmkit.{name}'
+        near = _near(name, list(__all__) + ['App', 'Gui', 'Part'], 0.8, False)    # a typo, not a guess
+        if near:
+            return 'did you mean ' + ', '.join(near)
+        return ('names do not survive a call: define, import or exec() it in the same call, or keep a script '
+                'with use(path)' + _script_idle())
+    return next((h for key, h in _MSG_HINTS if key in text), '')
+
+
+def _hint(e):
+    """'; hint: ...' for an error of a known kind, else ''."""
+    try:
+        h = _hint_text(e)
+    except Exception:
+        h = ''
+    return f'; hint: {h}' if h else ''
 
 
 def _undo_added(d, before):

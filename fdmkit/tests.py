@@ -6,11 +6,23 @@ import time
 import FreeCAD as App
 import Part
 
-from . import _HELP, PARAMS, V, _aliases, _body, _dirty, _expr, _init, _ref, _saved, _sk_issue, _tipvol, run  # noqa: F401
+from . import (_HELP, PARAMS, V, _aliases, _bad, _body, _dirty, _expr, _init, _pairs, _ref,  # noqa: F401
+               _saved, _sk_issue, _tipvol, run)
 
 
 def selftest():
     """Build a throwaway part through run(); one line with the failures."""
+    from . import _PREF
+    par = App.ParamGet(_PREF)
+    scripts = par.GetString('Scripts', '')
+    par.SetString('Scripts', '')        # the profile's project scripts (use()) stay out of the checks
+    try:
+        return _selftest()
+    finally:
+        par.SetString('Scripts', scripts)
+
+
+def _selftest():
     prev = App.ActiveDocument.Name if App.ActiveDocument else None
     picked = []
     if App.GuiUp:
@@ -62,6 +74,21 @@ def selftest():
         ck('pad', "pad('outline', 'height')", lambda r: 'bb 40.0x20.0x5.0' in r)
         v5 = _tipvol(d)
         ck('drive', "P(height=6)", lambda r: abs(_tipvol(d) / v5 - 1.2) < 1e-6)
+        # info(): what reads ask, in one line, changing nothing
+        ck('info_doc', "?info()", lambda r: r.startswith('fdmkit_selftest: no file') and 'bodies: Body (' in r
+           and 'params 4 aliases' in r)
+        ck('info_feature', "?info('pad')",
+           lambda r: r.startswith('pad Pad | in Body #') and 'TIP' in r and 'Length=6 (params.height)' in r
+           and 'Profile=outline' in r and ' bb x -20..20 y -10..10 z 0..6' in r and 'tool bb' in r
+           and not any('Touched' in o.State for o in d.Objects))
+        ck('info_sketch', "?info('outline')",
+           lambda r: 'on base' in r and 'DoF 0' in r and 'r1_w=40 (params.width)' in r and 'profile of: pad' in r
+           and 'geometry: g' in r)
+        ck('info_body', "?info('Body')", lambda r: r.startswith('Body Body | tip pad') and ' V ' in r)
+        ck('info_face', "?info('pad', faces='plane Z')", lambda r: '+Z x1: Face' in r and 'at 6 A' in r and '-Z x1: Face' in r)
+        ck('info_sub', "?info('pad.Face1')", lambda r: r.startswith('pad.Face1 ') and ' edges' in r)
+        ck('info_cyl', "?info('pad', faces='cyl 6')", lambda r: 'Ø6 Z x2: Face' in r and 'Ø4' not in r)
+        ck('info_miss', "?info('padd')", lambda r: 'not found' in r and 'did you mean pad' in r)
         ck('sk_xz', "sk('prof', 'XZ')", ok)
         ck('rect_bl', "rect('prof', 4, 3, 0, 'height', at='bl')", dof0)
         ck('revolve_start', "revolve('prof', start='offset', offset=0)",
@@ -93,6 +120,18 @@ def selftest():
         ck('undo_refuses', "undo()", lambda r: 'rolled back' in r and d.getObject('pad') is not None)
         ck('read_discards', "?App.ActiveDocument.getObject('outline').Label = 'renamed'",
            lambda r: d.getObject('outline').Label == 'outline')
+        # hints on the wrong guesses: from the object itself, so they follow the FreeCAD version
+        ck('hint_case', "?App.Vector(1, 2, 3).X", lambda r: r.endswith('hint: did you mean x'))
+        ck('hint_renamed', "?App.ActiveDocument.getObject('outline').Support", lambda r: 'did you mean AttachmentSupport' in r)
+        ck('hint_none', "?App.ActiveDocument.getObject('nosuch').Shape", lambda r: 'hint: a lookup gave None' in r)
+        ck('hint_private', "?_body", lambda r: r.endswith('fdmkit._body'))
+        ck('hint_typo', "?chek()", lambda r: 'did you mean check' in r)
+        ck('hint_module', "?Sketcher.Constraint", lambda r: r.endswith('hint: import Sketcher in the same call'))
+        ck('hint_name', "?validate('Drum')", lambda r: 'names do not survive a call' in r)   # not 'variant'
+        ck('hint_order', "?Gui.activateDocument('x')", lambda r: 'setActiveDocument' in r)
+        ck('hint_immutable', "?setattr(App.ActiveDocument.getObject('outline').Shape, 'Placement', App.Placement())",
+           lambda r: 'hint: o.Shape is read-only' in r)
+        ck('hint_write', "App.Rotation().inverse()", lambda r: 'did you mean inverted' in r and r.startswith('ERR step 1'))
         ck('result_as_ref', "s = sk('viaref', 'top'); circ(s, 3, 5, 5)",      # helpers return their result line
            lambda r: r.endswith('viaref.c1: DoF 0'))
         ck('why', "why('outline')", lambda r: r.startswith('outline: DoF 0'))
@@ -295,9 +334,29 @@ def selftest():
             ck('check_base', "P(blk=20, blk_h=10); sk('blk_sk','XY'); rect('blk_sk','blk','blk'); "
                "pad('blk_sk','blk_h')", lambda r: 'bb 20.0x20.0x10.0' in r)
             ck('check', "check()", lambda r: r.startswith('check: OK 1 bodies'))
+            z5 = lambda: d5.getObject('pad').Shape.BoundBox.ZLength
+            # a reverted trial leaves no recompute debt, no stale sketch DoF and no error behind
+            clean = lambda: not any('Touched' in o.State or _bad(o) for o in d5.Objects) \
+                and d5.getObject('blk_sk').DoF == 0 and d5.recompute() == 0
+            u5 = d5.UndoCount
             ck('case', "case('blk_h', 14)",
-               lambda r: r.startswith('case blk_h=14: OK')
-               and abs(d5.getObject('pad').Shape.BoundBox.ZLength - 10) < 1e-6)
+               lambda r: r.startswith('case blk_h=14: OK') and abs(z5() - 10) < 1e-6 and clean()
+               and d5.UndoCount == u5)
+            ck('case_read', "?case('blk_h', 14); App.ActiveDocument.getObject('pad').Label = 'zz'",
+               lambda r: d5.getObject('pad').Label == 'pad' and clean())      # still discarded after case()
+            ck('case_then_edit', "case('blk_h', 14); P(blk_h=12)",
+               lambda r: 'blk_h=14: OK' in r and abs(z5() - 12) < 1e-6)
+            ck('case_undo', "undo()", lambda r: abs(z5() - 10) < 1e-6)            # one call, one undo step
+            ck('case_pending', "P(blk=21); case('blk_h', 14)",                   # an edit before it: restored by value
+               lambda r: 'blk_h=14: OK' in r and abs(z5() - 10) < 1e-6
+               and abs(d5.getObject('pad').Shape.BoundBox.XLength - 21) < 1e-6)
+            ck('rollback_clean', "P(blk_h=13); nosuch()",
+               lambda r: 'rolled back' in r and abs(z5() - 10) < 1e-6 and clean())
+            ck('rollback_error', "P(blk_h=0)",                                   # the pad's error must not stick
+               lambda r: r.startswith('ERR') and 'pad' in r and abs(z5() - 10) < 1e-6 and clean())
+            ck('read_clean', "?P(blk_h=13)", lambda r: 'blk_h=13' in r and abs(z5() - 10) < 1e-6 and clean())
+            ck('settle_edit', "P(blk_h=10.5)", lambda r: abs(z5() - 10.5) < 1e-6)   # and a real edit still propagates
+            ck('settle_reset', "P(blk=20, blk_h=10)", lambda r: abs(z5() - 10) < 1e-6)
             ck('lint_ok', "lint()", lambda r: r == 'lint: OK')
             ck('lint_traps', "plane('blk_top','XY','blk_h'); sk('csk_sk','blk_top'); circ('csk_sk',3); "
                "hole('csk_sk',3,depth=3); h=App.ActiveDocument.getObject('hole'); "
@@ -325,6 +384,36 @@ def selftest():
             _dirty.discard(d5.Name)
             ck('autosave_idle', "tree()", lambda r: _saved[d5.Name] == t0)      # nothing changed: no save
             ck('autosave_dirty', "P(blk_h=11)", lambda r: _saved[d5.Name] > t0 + 300 and d5.Name not in _dirty)
+            # use(): a project script kept in the namespace of every call made in its folder
+            from . import _script_set
+            script = os.path.join(tmp, 'proj.py')
+
+            def write(text):
+                with open(script, 'w', encoding='utf-8') as f:
+                    f.write(text)
+            write('import math\nLIMIT = 3\ndef twice(x):\n    return 2 * x * len(App.listDocuments()) ** 0\n'
+                  'def check():\n    return "mine"\n')
+            ck('use', "use('proj.py'); twice(2)", lambda r: r == 'use: proj.py: twice (the kit keeps its own check) ; 4')   # same call already
+            ck('use_next_call', "?twice(LIMIT), check()[:9]", lambda r: r == "(6, 'check: OK')")     # kit names stay
+            write('LIMIT = 50\ndef twice(x):\n    return 2 * x\n')
+            ck('use_reload', "?twice(LIMIT)", lambda r: r == '100')
+            write('def twice(x:\n')
+            ck('use_broken', "?1", lambda r: r.startswith('1 | script proj.py:1 SyntaxError'))
+            write('def twice(x):\n    return 2 * x\n')
+            ck('use_list', "?use()", lambda r: r == 'use: proj.py: twice')
+            App.setActiveDocument(d.Name)       # no saved document active: the scripts of the only folder that has any
+            ck('use_no_doc_active', "?twice(1)", lambda r: r == '2')
+            _script_set('/fdmkit_other', ['/fdmkit_other/x.py'])      # two folders: none is picked, the hint says why
+            ck('use_other_folder', "?twice(1)", lambda r: 'NameError' in r and 'use(path)' in r and 'fdmkit_other' in r)
+            _script_set('/fdmkit_other', None)
+            App.setActiveDocument(d5.Name)
+            ck('use_off', "use(None)", lambda r: r.startswith('use: no scripts'))
+            ck('use_gone', "?twice(1)", lambda r: 'NameError' in r)
+            App.setActiveDocument(d.Name)       # no saved document active: an absolute path, kept for its folder
+            ck('use_no_doc', f"use({script!r})", lambda r: r == 'use: proj.py: twice')
+            App.setActiveDocument(d5.Name)
+            ck('use_by_folder', "?twice(1)", lambda r: r == '2')
+            ck('use_off_again', "use(None)", lambda r: r.startswith('use: no scripts'))
             ck('reopen', "reopen(True)", lambda r: r.startswith('reopen: OK'))
             live = App.ActiveDocument.Name
         except Exception as e:
@@ -336,6 +425,27 @@ def selftest():
             if tmp:
                 import shutil
                 shutil.rmtree(tmp, ignore_errors=True)
+        d8 = App.newDocument('fdmkit_pairs', 'fdmkit_pairs', True, True)
+        try:    # check() remembers the intersection of a pair per shape and relative placement
+            App.setActiveDocument(d8.Name)
+            pa, pb = d8.addObject('Part::Box', 'PA'), d8.addObject('Part::Box', 'PB')
+            pb.Placement.Base = V(5, 0, 0)
+            d8.recompute()
+            key = (d8.Name, 'PA', 'PB')
+            ck('pairs', "check('PA','PB')", lambda r: 'PA x PB 500 mm3' in r)
+            e8 = _pairs.get(key)
+            ck('pairs_cached', "check('PA','PB')", lambda r: 'PA x PB 500 mm3' in r and _pairs.get(key) is e8)
+            pb.Placement.Base = V(8, 0, 0)
+            d8.recompute()
+            ck('pairs_moved', "check('PA','PB')", lambda r: 'PA x PB 200 mm3' in r)
+            pa.Height = 5
+            d8.recompute()
+            ck('pairs_reshaped', "check('PA','PB')", lambda r: 'PA x PB 100 mm3' in r)
+        except Exception as e:
+            res.append(setup_failed(e))
+        finally:
+            App.closeDocument(d8.Name)
+            App.setActiveDocument(d.Name)
         d6 = App.newDocument('fdmkit_cnc', 'fdmkit_cnc', True, True)
         try:
             App.setActiveDocument(d6.Name)
@@ -420,6 +530,9 @@ def selftest():
             ck('check_in_part', "check('BoxIn')", lambda r: r.startswith('check: OK 1'))
             App.setActiveDocument(d.Name)       # link names resolve in the one document that has them
             ck('check_other_doc', "check('L1','L3')", lambda r: r.startswith('check: OK 2'))
+            ck('info_other_doc', f"?info('L3', '{d7.Name}#L1')",        # found without activating the document
+               lambda r: r.startswith(f'{d7.Name}#L3 Link | in SubFolder | -> ') and f'|| {d7.Name}#L1 Link' in r
+               and 'in the document (0, 300, 0)' in r)
             ck('rollback_other_doc', f"App.getDocument('{d7.Name}').addObject('Part::Box','Leak'); nosuch()",
                lambda r: r.startswith('ERR step 2') and 'batch rolled back' in r and d7.getObject('Leak') is None)
             ck('read_other_doc', f"?App.getDocument('{d7.Name}').addObject('Part::Box','Leak2').Name",

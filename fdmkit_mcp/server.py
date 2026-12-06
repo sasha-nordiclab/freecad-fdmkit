@@ -25,6 +25,7 @@ revolve(sk,angle=360,axis='V_Axis'|'Z') | groove(sk,angle=360,axis=) | hole(sk|'
 mirror([features]|'Body',plane='XY'|datum) PartDesign::Mirrored (a Body name = its whole shape: model one half) | move(feature, after)
 chamfer(edges,size) | fillet(edges,r): edges of the Tip = 'all' | '|Z' along an axis | '>Z' / '<Z' top / bottom plane | (x,y,z) nearest | 'Feature.EdgeN'; last in the tree
 dim(sk,'r1_w',val) (angles in deg) | chk(body=None) | why(name) (sketch: free geometry gN.pos, bad constraints, open ends, overlaps) | tree() | selftest() | reload() alone in a call
+info() = the document (Bodies V/size, counts, DoF>0, errors, open documents) | info('pad','sketch','Link','Doc#Name','pad.Face6',faces='cyl'|'cyl 3.4'|'plane Z',every=False) = one line each: tree place, state, V (dV), bb, placement, attachment, non-default properties + expressions, sketch dims/geometry, link source/joints, users. Read with info() before writing App.getDocument(...) probes.
 undo() reverts the last committed call and names it; right after an ERR it refuses once.
 save(*doc_names) = save the active/named documents once the batch has committed (never in a '?' call).
 The user's mouse and keyboard are locked out of FreeCAD during a call and 30 s after it (Esc unlocks);
@@ -59,7 +60,7 @@ when FreeCAD reported errors since the last call, the result ends with
 ' | FreeCAD report: N new errors since the last call' - read errors() and fix the cause |
 sel() = GUI selection + distance, angle of axes/normals, distance of parallel hole axes, diameters;
 names items 'pad.Face6'/'sk.Edge1', usable as refs | reopen() = save, close, open, recompute (clears undo).
-Namespace: fdmkit calls + App + Gui + Part; import other modules inside the call."""
+Namespace: fdmkit calls + App + Gui + Part; import other modules inside the call. Nothing else survives a call, except a project script kept with use('check.py') (once per document folder, remembered, reloaded when the file changes; use() lists, use(None) drops): its functions are then plain names in every call, no exec(open(...))."""
 
 INSTRUCTIONS = WORKFLOW_POLICY + """
 
